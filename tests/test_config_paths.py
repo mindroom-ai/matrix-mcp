@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
 from click import unstyle
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
+from filelock import FileLock, Timeout
 from typer.testing import CliRunner
 
 from matrix_mcp.cli import app
 from matrix_mcp.config import MatrixMCPConfig, default_config_path
-from matrix_mcp.e2ee import MatrixE2EE, e2ee_store_path
+from matrix_mcp.e2ee import MatrixE2EE, e2ee_lock_path, e2ee_store_path
 from matrix_mcp.id_state import MatrixIdStore, id_store_path
 
 
@@ -86,15 +88,14 @@ def test_serve_uses_selected_account(
     ]
 
 
-@pytest.mark.parametrize("explicit", [False, True], ids=["default", "config-flag"])
 def test_serve_reloads_pinned_config_after_relogin_and_logout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, explicit: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("XDG_CONFIG_HOME")
     monkeypatch.setattr(
         "matrix_mcp.config.user_config_dir", lambda *_a, **_kw: str(tmp_path / "platform")
     )
-    selected = tmp_path / "second" / "config.json" if explicit else default_config_path()
+    selected = tmp_path / "second" / "config.json"
     credentials().save(selected)
     # A surviving legacy config must not replace the selected file after logout.
     credentials().save(Path.home() / ".config" / "matrix-mcp" / "config.json")
@@ -111,11 +112,65 @@ def test_serve_reloads_pinned_config_after_relogin_and_logout(
                 await client.call_tool("matrix_whoami")
 
     monkeypatch.setattr(FastMCP, "run", lambda server: asyncio.run(exercise_session(server)))
-    args = ["serve", "--config", str(selected)] if explicit else ["serve"]
-
-    result = CliRunner().invoke(app, args)
+    result = CliRunner().invoke(app, ["serve", "--config", str(selected)])
 
     assert result.exit_code == 0, result.exception
+
+
+def test_default_serve_rediscovers_config_after_legacy_logout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    platform = tmp_path / "platform" / "config.json"
+    monkeypatch.setattr(
+        "matrix_mcp.config.user_config_dir", lambda *_a, **_kw: str(platform.parent)
+    )
+    legacy = Path.home() / ".config" / "matrix-mcp" / "config.json"
+    credentials().save(legacy)
+
+    async def exercise_session(server: FastMCP) -> None:
+        async with Client(server) as client:
+            before = await client.call_tool("matrix_whoami")
+            assert before.data["user_id"] == "@alice:example.org"
+            legacy.unlink()
+            credentials().model_copy(update={"user_id": "@bob:example.org"}).save()
+            assert platform.exists()
+            after = await client.call_tool("matrix_whoami")
+            assert after.data["user_id"] == "@bob:example.org"
+
+    monkeypatch.setattr(FastMCP, "run", lambda server: asyncio.run(exercise_session(server)))
+
+    result = CliRunner().invoke(app, ["serve"])
+
+    assert result.exit_code == 0, result.exception
+
+
+@pytest.mark.parametrize(
+    ("data", "field"),
+    [
+        ({"access_token": "private-test-token"}, "homeserver"),
+        (
+            {
+                "homeserver": "https://matrix.example.org",
+                "http_headers": {"private-test-token": []},
+            },
+            "http_headers",
+        ),
+    ],
+)
+@pytest.mark.parametrize("command", [["serve"], ["e2ee", "setup"]])
+def test_invalid_credentials_report_fields_without_secret_values(
+    tmp_path: Path, data: dict[str, object], field: str, command: list[str]
+) -> None:
+    selected = tmp_path / "config.json"
+    selected.write_text(json.dumps(data), encoding="utf-8")
+
+    result = CliRunner().invoke(app, [*command, "--config", str(selected)])
+
+    assert result.exit_code == 1
+    assert field in result.output
+    assert "private-test-token" not in result.output
+    assert "input_value" not in result.output
 
 
 def test_http_rejects_explicit_config(tmp_path: Path) -> None:
@@ -173,6 +228,19 @@ def test_account_state_follows_config_file(
     )
     assert len(list(selected.parent.glob("ids-*.json"))) == 1
     assert "config_path" not in config.model_dump()
+
+
+def test_state_migration_does_not_move_locked_keys(tmp_path: Path) -> None:
+    config = credentials()
+    legacy = e2ee_store_path(config)
+    legacy.mkdir(parents=True)
+    config.save(tmp_path / "second" / "config.json")
+
+    with FileLock(e2ee_lock_path(legacy)), pytest.raises(Timeout):
+        e2ee_store_path(config)
+
+    assert legacy.exists()
+    assert not (config.config_path.parent / legacy.name).exists()
 
 
 def test_default_state_locations_remain_compatible(

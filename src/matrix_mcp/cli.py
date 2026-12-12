@@ -56,9 +56,14 @@ def serve(
         from matrix_mcp.mcp_server import create_mcp_server
 
         config_path = _load_credentials(config).config_path
-        create_mcp_server(
-            client_factory=lambda: MatrixAPIClient(MatrixMCPConfig.load(config_path))
-        ).run()
+        server = (
+            create_mcp_server()
+            if config is None
+            else create_mcp_server(
+                client_factory=lambda: MatrixAPIClient(MatrixMCPConfig.load(config_path))
+            )
+        )
+        server.run()
         return
 
     if config is not None:
@@ -530,7 +535,16 @@ def _load_credentials(config: Path | None) -> MatrixMCPConfig:
     config_path = _resolve_config_path(config)
     try:
         return MatrixMCPConfig.load(config_path)
-    except (OSError, ValueError, ValidationError) as exc:
+    except ValidationError as exc:
+        errors = exc.errors(include_input=False, include_context=False)
+        fields = sorted({str(error["loc"][0]) if error["loc"] else "config" for error in errors})
+        typer.echo(
+            f"Cannot read Matrix MCP credentials from {config_path}: "
+            f"invalid fields: {', '.join(fields)}",
+            err=True,
+        )
+        raise typer.Exit(1) from None
+    except (OSError, ValueError) as exc:
         typer.echo(f"Cannot read Matrix MCP credentials from {config_path}: {exc}", err=True)
         raise typer.Exit(1) from exc
 

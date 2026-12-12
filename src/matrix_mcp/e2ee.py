@@ -99,7 +99,7 @@ _DEDICATED_DEVICE_HINT = (
 def e2ee_store_path(config: MatrixMCPConfig) -> Path:
     key = f"{config.normalized_homeserver}|{config.user_id or ''}|{config.device_id or ''}"
     digest = hashlib.sha256(key.encode()).hexdigest()[:16]
-    return config.config_path.with_name(f"e2ee-{digest}")
+    return config.state_path(f"e2ee-{digest}")
 
 
 def e2ee_lock_path(store_path: Path) -> Path:

@@ -96,4 +96,4 @@ class MatrixIdStore:
 def id_store_path(config: MatrixMCPConfig) -> Path:
     key = f"{config.normalized_homeserver}|{config.user_id or ''}".encode()
     digest = hashlib.sha256(key).hexdigest()[:16]
-    return config.config_path.with_name(f"ids-{digest}.json")
+    return config.state_path(f"ids-{digest}.json")

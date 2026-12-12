@@ -6,6 +6,7 @@ import json
 import logging
 import stat
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -31,6 +32,7 @@ from matrix_mcp.e2ee import (
     e2ee_store_path,
     undelivered_devices,
 )
+from matrix_mcp.id_state import MatrixIdStore, id_store_path
 from matrix_mcp.matrix_http import MatrixHTTP
 from matrix_mcp.sas_verification import SasVerification, VerificationCancelledError
 from tests.sas_helpers import InitiatingDevice, canonical, signed_device_keys
@@ -44,7 +46,6 @@ from tests.secret_storage_helpers import (
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
-    from pathlib import Path
 
 USER = "@alice:example.com"
 DEVICE = "ALICEDEVICE"
@@ -286,6 +287,52 @@ async def test_setup_uploads_keys_into_a_private_store(
     assert status.store_path == store
     assert stat.S_IMODE(store.stat().st_mode) == 0o700
     assert endpoint.one_time_keys > 0
+
+
+@pytest.mark.parametrize("legacy_fallback", [False, True], ids=["platform", "legacy-fallback"])
+async def test_explicit_config_migrates_legacy_keys_and_id_state(
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    legacy_fallback: bool,
+) -> None:
+    config, _endpoint = homeserver
+    if legacy_fallback:
+        config.save(Path.home() / ".config" / "matrix-mcp" / "config.json")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        monkeypatch.setattr(
+            "matrix_mcp.config.user_config_dir",
+            lambda *_a, **_kw: str(tmp_path / "xdg" / "matrix-mcp"),
+        )
+    legacy_store = e2ee_store_path(config)
+    legacy_ids = id_store_path(config)
+    original = await MatrixE2EE(config, store_path=legacy_store).setup()
+    assert MatrixIdStore.for_config(config).room_ref("!room:example.org") == 1
+    selected = tmp_path / "second" / "config.json"
+    config.save(selected)
+    if legacy_fallback:
+        (Path.home() / ".config" / "matrix-mcp" / "config.json").unlink()
+    loaded = MatrixMCPConfig.load(selected)
+
+    migrated = await MatrixE2EE(loaded).setup()
+
+    assert migrated.fingerprint == original.fingerprint
+    assert migrated.store_path == selected.parent / legacy_store.name
+    assert not legacy_store.exists()
+    assert MatrixIdStore.for_config(loaded).resolve_room(1) == "!room:example.org"
+    assert not legacy_ids.exists()
+    assert (selected.parent / legacy_ids.name).exists()
+    # A subsequent open preserves adjacent keys even if old state reappears.
+    legacy_store.mkdir()
+    (legacy_store / "untouched").write_text("old state", encoding="utf-8")
+    MatrixIdStore(legacy_ids).room_ref("!other:example.org")
+    assert (
+        await MatrixE2EE(MatrixMCPConfig.load(selected)).setup()
+    ).fingerprint == original.fingerprint
+    assert (legacy_store / "untouched").read_text(encoding="utf-8") == "old state"
+    assert MatrixIdStore.for_config(loaded).resolve_room(1) == "!room:example.org"
+    assert MatrixIdStore(legacy_ids).resolve_room(1) == "!other:example.org"
 
 
 async def test_catch_up_drains_to_device_and_resumes_from_stored_token(
