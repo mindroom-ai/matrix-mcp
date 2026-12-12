@@ -48,7 +48,7 @@ matrix-mcp serve --config ~/.config/matrix-mcp-second/config.json
 ```
 
 Missing explicit configs fail without silently falling back to another account.
-New encryption keys and numeric ID state are created beside the selected config; matching legacy state is reused in place.
+`--config` selects credentials only; it does not relocate encryption keys or numeric refs. Keep the same `XDG_CONFIG_HOME` setting for login and serve.
 
 [Getting Started](https://matrix-mcp.mindroom.chat/getting-started/) covers SSO providers, logging in over SSH or on a headless machine, password and access-token login, and homeservers behind access gateways such as Cloudflare Access.
 

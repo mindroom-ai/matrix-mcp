@@ -51,17 +51,18 @@ def serve(
 ) -> None:
     """Run stdio, or opt into authenticated HTTP using explicit hosted settings."""
     if transport == "stdio":
-        from matrix_mcp.config import MatrixMCPConfig, honored_xdg_config_path
+        from matrix_mcp.config import MatrixMCPConfig, strict_xdg_config_path
         from matrix_mcp.matrix_client import MatrixAPIClient
         from matrix_mcp.mcp_server import create_mcp_server
 
         if config is not None:
-            config_path = _load_credentials(config).config_path
+            config_path = config.expanduser().absolute()
+            _load_credentials(config_path)
             server = create_mcp_server(
                 client_factory=lambda: MatrixAPIClient(MatrixMCPConfig.load(config_path))
             )
         else:
-            if honored_xdg_config_path() is not None:
+            if strict_xdg_config_path() is not None:
                 _load_credentials(None)
             server = create_mcp_server()
         server.run()
@@ -529,23 +530,27 @@ def _echo_e2ee_status(status: E2EEStatus) -> None:
 
 
 def _load_credentials(config: Path | None) -> MatrixMCPConfig:
+    from pydantic import ValidationError
+
     from matrix_mcp.config import MatrixMCPConfig
 
     config_path = _resolve_config_path(config)
     try:
         return MatrixMCPConfig.load(config_path)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, ValidationError) as exc:
         typer.echo(f"Cannot read Matrix MCP credentials from {config_path}: {exc}", err=True)
         raise typer.Exit(1) from exc
 
 
 def _e2ee_store_for(config_path: Path) -> Path | None:
+    from pydantic import ValidationError
+
     from matrix_mcp.config import MatrixMCPConfig
     from matrix_mcp.e2ee import e2ee_store_path
 
     try:
         config = MatrixMCPConfig.load(config_path)
-    except (OSError, ValueError):
+    except (OSError, ValueError, ValidationError):
         return None
     return e2ee_store_path(config) if config.user_id and config.device_id else None
 

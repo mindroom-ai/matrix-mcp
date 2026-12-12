@@ -260,7 +260,6 @@ def test_auth_login_token_saves_login_result(
     )
 
     assert result.exit_code == 0
-    assert e2ee_store_path(FakeE2EE.instances[-1].config).parent == config.parent
     saved = MatrixMCPConfig.load(config)
     assert saved.user_id == "@alice:example.com"
     assert saved.device_id == "TESTDEVICE"

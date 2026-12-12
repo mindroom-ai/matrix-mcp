@@ -6,7 +6,6 @@ import json
 import logging
 import stat
 from dataclasses import dataclass, field
-from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -32,7 +31,6 @@ from matrix_mcp.e2ee import (
     e2ee_store_path,
     undelivered_devices,
 )
-from matrix_mcp.id_state import MatrixIdStore, id_store_path
 from matrix_mcp.matrix_http import MatrixHTTP
 from matrix_mcp.sas_verification import SasVerification, VerificationCancelledError
 from tests.sas_helpers import InitiatingDevice, canonical, signed_device_keys
@@ -46,6 +44,7 @@ from tests.secret_storage_helpers import (
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
+    from pathlib import Path
 
 USER = "@alice:example.com"
 DEVICE = "ALICEDEVICE"
@@ -259,7 +258,9 @@ def megolm_event(event_id: str, content: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_store_path_is_device_specific(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr("matrix_mcp.config.default_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(
+        "matrix_mcp.e2ee.legacy_default_config_path", lambda: tmp_path / "config.json"
+    )
     first = MatrixMCPConfig(
         homeserver="https://matrix.example.com",
         user_id=USER,
@@ -287,46 +288,6 @@ async def test_setup_uploads_keys_into_a_private_store(
     assert status.store_path == store
     assert stat.S_IMODE(store.stat().st_mode) == 0o700
     assert endpoint.one_time_keys > 0
-
-
-@pytest.mark.parametrize("legacy_fallback", [False, True], ids=["platform", "legacy-fallback"])
-async def test_explicit_config_reuses_legacy_keys_and_id_state_in_place(
-    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    legacy_fallback: bool,
-) -> None:
-    config, _endpoint = homeserver
-    if legacy_fallback:
-        config.save(Path.home() / ".config" / "matrix-mcp" / "config.json")
-        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-        monkeypatch.setattr(
-            "matrix_mcp.config.user_config_dir",
-            lambda *_a, **_kw: str(tmp_path / "xdg" / "matrix-mcp"),
-        )
-    legacy_store = e2ee_store_path(config)
-    legacy_ids = id_store_path(config)
-    original = await MatrixE2EE(config, store_path=legacy_store).setup()
-    assert MatrixIdStore.for_config(config).room_ref("!room:example.org") == 1
-    selected = tmp_path / "second" / "config.json"
-    config.save(selected)
-    if legacy_fallback:
-        (Path.home() / ".config" / "matrix-mcp" / "config.json").unlink()
-    loaded = MatrixMCPConfig.load(selected)
-
-    reused = await MatrixE2EE(loaded).setup()
-
-    assert reused.fingerprint == original.fingerprint
-    assert reused.store_path == legacy_store
-    assert legacy_store.exists()
-    assert MatrixIdStore.for_config(loaded).resolve_room(1) == "!room:example.org"
-    assert legacy_ids.exists()
-    assert list(selected.parent.iterdir()) == [selected]
-    assert (
-        await MatrixE2EE(MatrixMCPConfig.load(selected)).setup()
-    ).fingerprint == original.fingerprint
-    assert MatrixIdStore.for_config(loaded).resolve_room(1) == "!room:example.org"
 
 
 async def test_catch_up_drains_to_device_and_resumes_from_stored_token(
@@ -1596,12 +1557,14 @@ async def test_startup_verification_skips_a_request_cancelled_before_sas(
 async def test_emoji_cli_eof_cancels_the_peer_once_and_exits_cleanly(
     homeserver: tuple[MatrixMCPConfig, CryptoEndpoint],
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config, endpoint = homeserver
     element = ScriptedElement(endpoint)
     endpoint.other_device = element
     config_path = tmp_path / "config.json"
     config.save(config_path)
+    monkeypatch.setattr("matrix_mcp.e2ee.legacy_default_config_path", lambda: config_path)
 
     # Run the CLI off the test loop so the fake homeserver keeps serving it.
     result = await asyncio.to_thread(
@@ -1664,6 +1627,7 @@ async def test_emoji_cli_never_prints_remote_control_characters(
     monkeypatch.setattr(element, "answer", cancel_after_accept)
     config_path = tmp_path / "config.json"
     config.save(config_path)
+    monkeypatch.setattr("matrix_mcp.e2ee.legacy_default_config_path", lambda: config_path)
     result = await asyncio.to_thread(
         CliRunner().invoke,
         app,
@@ -1696,6 +1660,7 @@ async def test_emoji_cli_reports_a_connection_failure_during_verification(
     endpoint.other_device = element
     config_path = tmp_path / "config.json"
     config.save(config_path)
+    monkeypatch.setattr("matrix_mcp.e2ee.legacy_default_config_path", lambda: config_path)
     sync = AsyncClient.sync
 
     async def disconnect_after_ready(client: AsyncClient, **kwargs: Any) -> object:

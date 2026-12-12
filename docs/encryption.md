@@ -74,14 +74,9 @@ To share a file in an encrypted room, use `matrix_send_message` with `file_path`
 
 ## Where the Keys Live
 
-Keys are stored per device, and only your user can read them.
-Use the same `--config` path for login, `serve`, and `e2ee` commands when running several accounts side by side.
-Existing state beside the selected config takes precedence. Otherwise, an exact matching legacy store is reused in place; if none exists, new state is created beside the config.
-Legacy state directories include the platform config directory and `~/.config/matrix-mcp`, plus `~/Library/Application Support/matrix-mcp` on macOS, even after setting `XDG_CONFIG_HOME`.
-Among legacy locations, matching state in the pre-upgrade active default directory (the first default candidate with a config present) takes precedence over other matching state. A stale native macOS map without a config cannot override an active `~/.config` map.
-Inaccessible optional legacy directories are skipped; errors accessing the selected config or adjacent state are still reported.
-Encryption filenames identify the homeserver, user, and device. Numeric-ID filenames identify the homeserver and user, so the same map can serve multiple devices without changing existing refs.
-Path selection never moves or copies state, and legacy state lookup never selects another credentials file.
+Keys are stored per device in the default state directory, even when you use `--config`, and only your user can read them.
+State paths retain the original rule: use the first existing config among the platform config path and `~/.config/matrix-mcp/config.json`, or the platform directory if neither exists.
+`--config` selects credentials only; it does not relocate keys or numeric refs. Keep the same `XDG_CONFIG_HOME` setting for login and serve. There are no migrations or searches for existing state.
 Several `matrix-mcp serve` processes on one machine can share the device; they take turns using the keys.
 !!! tip "One device per machine"
 

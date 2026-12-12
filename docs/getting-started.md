@@ -216,18 +216,14 @@ codex mcp add matrix-second -- matrix-mcp serve --config ~/.config/matrix-mcp-se
 ```
 
 All credential-writing `auth` commands, `auth logout`, all `e2ee` commands, and stdio `serve` accept `--config`.
-Login creates the selected file; commands that read credentials fail if it is missing or unreadable.
-There is no silent fallback to another account.
-Existing state beside that config takes precedence; otherwise matching legacy state is reused in place, or new state is created beside the config.
-Among legacy locations, the first default directory containing a config takes priority over other matching state, including stale native macOS state.
+Login creates the selected file; commands that read credentials fail if it is missing or unreadable, without silently selecting another account.
+`--config` selects credentials only. E2EE keys and numeric refs keep their [original default state paths](encryption.md#where-the-keys-live); nothing is moved or searched for. Keep the same `XDG_CONFIG_HOME` setting for login and serve.
 
-Without `--config`, setting `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/matrix-mcp/config.json` on platforms where platformdirs honors it, even if the file does not exist.
-Both raw and trimmed XDG paths are recognized according to platformdirs behavior; whitespace-only values are ignored. Windows ignores XDG.
-Where platformdirs ignores XDG, or without either override, existing default config discovery and state locations remain unchanged.
-Plain `serve` without an honored override can initialize before login and loads credentials when a tool needs them.
-With `--config` or an honored XDG override, `serve` checks credentials at startup and fails if they are missing or unreadable.
-Use `--config` for explicit selection on any platform; HTTP mode rejects this stdio-only option.
-Use `matrix-mcp config-path` to print the default path for the current environment.
+On POSIX, a nonblank `XDG_CONFIG_HOME` selects credentials strictly when its raw or trimmed value produces the same path as platformdirs. A missing file then fails without falling back to `~/.config`.
+This also applies when XDG coincides with the native macOS path, even if platformdirs ignored the variable: failing closed is intentional.
+Windows, whitespace-only XDG values, and XDG values that do not match the platform path retain original default discovery.
+Plain `serve` can initialize before login. `serve --config` and strict XDG selection check credentials at startup; explicit paths are pinned and re-read for each client.
+HTTP mode rejects `--config`. Use `matrix-mcp config-path` to print the default credential path.
 
 ## Verify
 
