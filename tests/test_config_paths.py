@@ -22,6 +22,7 @@ def isolated_config_paths(
 ) -> None:
     del isolated_user_state
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
     monkeypatch.setattr(
@@ -43,8 +44,16 @@ def credentials() -> MatrixMCPConfig:
     )
 
 
-@pytest.mark.parametrize("explicit", [False, True], ids=["xdg", "config-flag"])
-@pytest.mark.parametrize("command", [["serve"], ["e2ee", "setup"], ["e2ee", "verify"]])
+@pytest.mark.parametrize(
+    ("command", "explicit"),
+    [
+        (["serve"], True),
+        (["e2ee", "setup"], False),
+        (["e2ee", "setup"], True),
+        (["e2ee", "verify"], False),
+        (["e2ee", "verify"], True),
+    ],
+)
 def test_missing_selected_config_never_falls_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], *, explicit: bool
 ) -> None:
@@ -107,6 +116,35 @@ def test_plain_serve_initializes_before_login_and_rediscovers_credentials(
             legacy.unlink()
             credentials().model_copy(update={"user_id": "@bob:example.org"}).save()
             assert (await client.call_tool("matrix_whoami")).data["user_id"] == "@bob:example.org"
+
+    monkeypatch.setattr(FastMCP, "run", lambda server: asyncio.run(exercise_session(server)))
+    result = CliRunner().invoke(app, ["serve"])
+    assert result.exit_code == 0, result.exception
+
+
+@pytest.mark.parametrize("xdg", [".config", "second"])
+def test_serve_with_xdg_initializes_before_login_without_credential_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, xdg: str
+) -> None:
+    selected = tmp_path / xdg / "matrix-mcp" / "config.json"
+    other = (
+        tmp_path / ("platform" if xdg == ".config" else ".config") / "matrix-mcp" / "config.json"
+    )
+    credentials().model_copy(update={"user_id": "@bob:example.org"}).save(other)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(selected.parent.parent))
+    monkeypatch.setattr(
+        "matrix_mcp.config.user_config_dir", lambda *_a, **_kw: str(selected.parent)
+    )
+
+    async def exercise_session(server: FastMCP) -> None:
+        async with Client(server) as client:
+            assert await client.list_tools()
+            with pytest.raises(ToolError, match="No such file"):
+                await client.call_tool("matrix_whoami")
+            credentials().save()
+            assert selected.exists()
+            assert (await client.call_tool("matrix_whoami")).data["user_id"] == "@alice:example.org"
 
     monkeypatch.setattr(FastMCP, "run", lambda server: asyncio.run(exercise_session(server)))
     result = CliRunner().invoke(app, ["serve"])
@@ -206,9 +244,6 @@ def test_xdg_strict_selection_policy(
     if strict:
         with pytest.raises(FileNotFoundError):
             MatrixMCPConfig.load()
-        result = CliRunner().invoke(app, ["serve"])
-        assert result.exit_code == 1
-        assert "Cannot read Matrix MCP credentials" in result.output
     else:
         assert MatrixMCPConfig.load().user_id == "@alice:example.org"
 

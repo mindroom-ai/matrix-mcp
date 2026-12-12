@@ -222,7 +222,8 @@ Login creates the selected file; commands that read credentials fail if it is mi
 On POSIX, a nonblank `XDG_CONFIG_HOME` selects credentials strictly when its raw or trimmed value produces the same path as platformdirs. A missing file then fails without falling back to `~/.config`.
 This also applies when XDG coincides with the native macOS path, even if platformdirs ignored the variable: failing closed is intentional.
 Windows, whitespace-only XDG values, and XDG values that do not match the platform path retain original default discovery.
-Plain `serve` can initialize before login. `serve --config` and strict XDG selection check credentials at startup; explicit paths are pinned and re-read for each client.
+Without `--config`, `serve` can initialize and list tools before login, with any XDG setting. Credential lookup remains strict on each tool call: missing selected credentials fail without fallback, and login is picked up without restarting the server.
+`serve --config` checks credentials at startup; explicit paths are pinned and re-read for each client.
 HTTP mode rejects `--config`. Use `matrix-mcp config-path` to print the default credential path.
 
 ## Verify
