@@ -343,3 +343,125 @@ def test_default_state_locations_remain_compatible(
     assert config.user_id == "@alice:example.org"
     assert e2ee_store_path(config) == legacy.parent / "e2ee-d4418386573216c9"
     assert id_store_path(config) == legacy.parent / "ids-8f295e37dc5ead90.json"
+
+
+@pytest.mark.parametrize("override", [None, "   "])
+def test_plain_serve_initializes_before_login(
+    monkeypatch: pytest.MonkeyPatch, override: str | None
+) -> None:
+    if override is None:
+        monkeypatch.delenv("XDG_CONFIG_HOME")
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", override)
+
+    async def login_after_start(server: FastMCP) -> None:
+        async with Client(server) as client:
+            assert await client.list_tools()
+            credentials().save()
+            result = await client.call_tool("matrix_whoami")
+            assert result.data["user_id"] == "@alice:example.org"
+
+    monkeypatch.setattr(FastMCP, "run", lambda server: asyncio.run(login_after_start(server)))
+    result = CliRunner().invoke(app, ["serve"])
+    assert result.exit_code == 0, result.exception
+
+
+@pytest.mark.parametrize("trimmed", [False, True], ids=["raw", "trimmed"])
+def test_honored_xdg_with_trailing_spaces_never_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, trimmed: bool
+) -> None:
+    monkeypatch.setattr("sys.platform", "linux")
+    credentials().save(Path.home() / ".config" / "matrix-mcp" / "config.json")
+    raw = str(tmp_path / "second") + "  "
+    selected = Path(raw.strip() if trimmed else raw) / "matrix-mcp" / "config.json"
+    monkeypatch.setenv("XDG_CONFIG_HOME", raw)
+    monkeypatch.setattr(
+        "matrix_mcp.config.user_config_dir", lambda *_a, **_kw: str(selected.parent)
+    )
+    assert default_config_path() == selected
+    monkeypatch.setattr(FastMCP, "run", lambda _self: pytest.fail("Started with missing config"))
+    result = CliRunner().invoke(app, ["serve"])
+    assert result.exit_code == 1
+    assert "Cannot read Matrix MCP credentials" in result.output
+    assert str(selected) in result.output
+
+
+def test_windows_ignores_xdg_even_when_it_matches_platform_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform = tmp_path / "local" / "matrix-mcp"
+    legacy = Path.home() / ".config" / "matrix-mcp" / "config.json"
+    credentials().save(legacy)
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(platform.parent))
+    monkeypatch.setenv("LOCALAPPDATA", str(platform.parent))
+    monkeypatch.setattr("matrix_mcp.config.user_config_dir", lambda *_a, **_kw: str(platform))
+    assert default_config_path() == legacy
+
+
+@pytest.mark.parametrize("xdg", [False, True])
+def test_active_default_state_precedes_stale_native_macos_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, xdg: bool
+) -> None:
+    monkeypatch.setattr("sys.platform", "darwin")
+    native = Path.home() / "Library" / "Application Support" / "matrix-mcp"
+    active = Path.home() / ".config" / "matrix-mcp"
+    config = credentials()
+    config.save(tmp_path / "second" / "config.json")
+    if xdg:
+        platform = tmp_path / "xdg" / "matrix-mcp"
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(platform.parent))
+    else:
+        platform = native
+        monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setattr("matrix_mcp.config.user_config_dir", lambda *_a, **_kw: str(platform))
+    for directory, room in ((native, "!stale:example.org"), (active, "!active:example.org")):
+        (directory / "e2ee-d4418386573216c9").mkdir(parents=True)
+        MatrixIdStore(directory / "ids-8f295e37dc5ead90.json").room_ref(room)
+    # Presence alone determines the old default; state lookup must not read credentials.
+    (active / "config.json").write_text("not valid credentials", encoding="utf-8")
+
+    assert e2ee_store_path(config).parent == active
+    assert id_store_path(config).parent == active
+    assert MatrixIdStore.for_config(config).resolve_room(1) == "!active:example.org"
+
+
+@pytest.mark.parametrize("denied", ["config.json", "e2ee-d4418386573216c9"])
+def test_optional_legacy_permission_error_does_not_block_selected_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denied: str
+) -> None:
+    config = credentials()
+    config.save(tmp_path / "second" / "config.json")
+    platform = tmp_path / "platform"
+    monkeypatch.setattr("matrix_mcp.config.user_config_dir", lambda *_a, **_kw: str(platform))
+    exists = Path.exists
+
+    def inaccessible(path: Path) -> bool:
+        if path == platform / denied:
+            msg = "Optional legacy directory is inaccessible"
+            raise PermissionError(msg)
+        return exists(path)
+
+    monkeypatch.setattr(Path, "exists", inaccessible)
+    assert (
+        e2ee_store_path(MatrixMCPConfig.load(config.config_path)).parent
+        == config.config_path.parent
+    )
+
+
+def test_selected_state_permission_error_is_not_swallowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = credentials()
+    config.save(tmp_path / "second" / "config.json")
+    exists = Path.exists
+
+    def inaccessible(path: Path) -> bool:
+        if path == config.config_path.with_name("e2ee-d4418386573216c9"):
+            msg = "Selected state is inaccessible"
+            raise PermissionError(msg)
+        return exists(path)
+
+    monkeypatch.setattr(Path, "exists", inaccessible)
+    with pytest.raises(PermissionError, match="Selected state"):
+        e2ee_store_path(config)

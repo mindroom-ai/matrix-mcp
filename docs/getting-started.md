@@ -219,9 +219,13 @@ All credential-writing `auth` commands, `auth logout`, all `e2ee` commands, and 
 Login creates the selected file; commands that read credentials fail if it is missing or unreadable.
 There is no silent fallback to another account.
 Existing state beside that config takes precedence; otherwise matching legacy state is reused in place, or new state is created beside the config.
+Among legacy locations, the first default directory containing a config takes priority over other matching state, including stale native macOS state.
 
 Without `--config`, setting `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/matrix-mcp/config.json` on platforms where platformdirs honors it, even if the file does not exist.
+Both raw and trimmed XDG paths are recognized according to platformdirs behavior; whitespace-only values are ignored. Windows ignores XDG.
 Where platformdirs ignores XDG, or without either override, existing default config discovery and state locations remain unchanged.
+Plain `serve` without an honored override can initialize before login and loads credentials when a tool needs them.
+With `--config` or an honored XDG override, `serve` checks credentials at startup and fails if they are missing or unreadable.
 Use `--config` for explicit selection on any platform; HTTP mode rejects this stdio-only option.
 Use `matrix-mcp config-path` to print the default path for the current environment.
 

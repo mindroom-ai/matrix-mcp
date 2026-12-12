@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -13,15 +14,28 @@ APP_NAME = "matrix-mcp"
 
 
 def default_config_path() -> Path:
+    if (xdg_path := honored_xdg_config_path()) is not None:
+        return xdg_path
     candidates = _default_config_path_candidates()
-    xdg_config_home = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    # Only suppress fallback when platformdirs honored the XDG override.
-    if xdg_config_home and candidates[0] == Path(xdg_config_home) / APP_NAME / "config.json":
-        return candidates[0]
     for candidate in candidates:
         if candidate.exists():
             return candidate
     return candidates[0]
+
+
+def honored_xdg_config_path() -> Path | None:
+    """Return the actual platform path only when it honors a nonblank XDG override."""
+    raw = os.environ.get("XDG_CONFIG_HOME", "")
+    if sys.platform == "win32" or not raw.strip():
+        return None
+    platform_path = Path(user_config_dir(APP_NAME, appauthor=False)) / "config.json"
+    # platformdirs versions differ in whether they trim the environment value.
+    if platform_path in (
+        Path(raw) / APP_NAME / "config.json",
+        Path(raw.strip()) / APP_NAME / "config.json",
+    ):
+        return platform_path
+    return None
 
 
 def _default_config_path_candidates() -> tuple[Path, ...]:
@@ -74,15 +88,24 @@ class MatrixMCPConfig(AuthConfig):
         if path.exists():
             return path
         candidates = list(_default_config_path_candidates())
+        # Prefer the directory selected by pre-upgrade default discovery. Only
+        # check config presence; credentials still come from the selected file.
+        for candidate in candidates:
+            with suppress(PermissionError):
+                if candidate.exists():
+                    candidates.remove(candidate)
+                    candidates.insert(0, candidate)
+                    break
         if sys.platform == "darwin":
             # XDG may now hide this former native state directory, but not its keys/refs.
-            candidates.insert(
-                1, Path.home() / "Library" / "Application Support" / APP_NAME / "config.json"
+            candidates.append(
+                Path.home() / "Library" / "Application Support" / APP_NAME / "config.json"
             )
         for candidate in candidates:
             legacy = candidate.with_name(name)
-            if legacy.exists():
-                return legacy
+            with suppress(PermissionError):
+                if legacy.exists():
+                    return legacy
         return path
 
     @classmethod

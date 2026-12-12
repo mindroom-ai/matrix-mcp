@@ -51,18 +51,19 @@ def serve(
 ) -> None:
     """Run stdio, or opt into authenticated HTTP using explicit hosted settings."""
     if transport == "stdio":
-        from matrix_mcp.config import MatrixMCPConfig
+        from matrix_mcp.config import MatrixMCPConfig, honored_xdg_config_path
         from matrix_mcp.matrix_client import MatrixAPIClient
         from matrix_mcp.mcp_server import create_mcp_server
 
-        config_path = _load_credentials(config).config_path
-        server = (
-            create_mcp_server()
-            if config is None
-            else create_mcp_server(
+        if config is not None:
+            config_path = _load_credentials(config).config_path
+            server = create_mcp_server(
                 client_factory=lambda: MatrixAPIClient(MatrixMCPConfig.load(config_path))
             )
-        )
+        else:
+            if honored_xdg_config_path() is not None:
+                _load_credentials(None)
+            server = create_mcp_server()
         server.run()
         return
 

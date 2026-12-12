@@ -36,6 +36,7 @@ Authenticated HTTP mode uses raw Matrix IDs everywhere.
 
 Numeric refs are stored in a per-homeserver and per-user state file, shared across devices that use the same map.
 Existing adjacent state takes precedence; otherwise a matching legacy map is reused in place, or a new map is created beside the credentials.
+Matching legacy maps in the active default config directory take precedence over maps in other legacy locations.
 If a ref is unknown, list or read the relevant room or thread first.
 
 ## Safety
