@@ -8,12 +8,11 @@ import pytest
 from click import unstyle
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
-from filelock import FileLock, Timeout
 from typer.testing import CliRunner
 
 from matrix_mcp.cli import app
 from matrix_mcp.config import MatrixMCPConfig, default_config_path
-from matrix_mcp.e2ee import MatrixE2EE, e2ee_lock_path, e2ee_store_path
+from matrix_mcp.e2ee import MatrixE2EE, e2ee_store_path
 from matrix_mcp.id_state import MatrixIdStore, id_store_path
 
 
@@ -165,12 +164,46 @@ def test_invalid_credentials_report_fields_without_secret_values(
     selected = tmp_path / "config.json"
     selected.write_text(json.dumps(data), encoding="utf-8")
 
+    with pytest.raises(ValueError, match=field) as error:
+        MatrixMCPConfig.load(selected)
+    assert "private-test-token" not in str(error.value)
+
     result = CliRunner().invoke(app, [*command, "--config", str(selected)])
 
     assert result.exit_code == 1
     assert field in result.output
     assert "private-test-token" not in result.output
     assert "input_value" not in result.output
+
+
+@pytest.mark.parametrize("explicit", [False, True], ids=["default", "config-flag"])
+def test_invalid_live_credentials_do_not_leak_in_mcp_errors_or_logs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    explicit: bool,
+) -> None:
+    selected = tmp_path / "second" / "config.json" if explicit else default_config_path()
+    credentials().save(selected)
+
+    async def exercise_session(server: FastMCP) -> None:
+        async with Client(server) as client:
+            assert (await client.call_tool("matrix_whoami")).data["user_id"] == "@alice:example.org"
+            selected.write_text('{"access_token": "private-reload-token"}', encoding="utf-8")
+            with pytest.raises(ToolError) as error:
+                await client.call_tool("matrix_whoami")
+            assert "homeserver" in str(error.value)
+            assert "private-reload-token" not in str(error.value)
+
+    monkeypatch.setattr(FastMCP, "run", lambda server: asyncio.run(exercise_session(server)))
+    args = ["serve", "--config", str(selected)] if explicit else ["serve"]
+
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 0, result.exception
+    assert "private-reload-token" not in result.output
+    assert "private-reload-token" not in caplog.text
 
 
 def test_http_rejects_explicit_config(tmp_path: Path) -> None:
@@ -230,17 +263,69 @@ def test_account_state_follows_config_file(
     assert "config_path" not in config.model_dump()
 
 
-def test_state_migration_does_not_move_locked_keys(tmp_path: Path) -> None:
+def test_two_devices_reuse_shared_legacy_refs_without_moving_them(tmp_path: Path) -> None:
+    default = credentials()
+    default.save(default_config_path())
+    assert MatrixIdStore.for_config(default).room_ref("!original:example.org") == 1
+    legacy_ids = id_store_path(default)
+    explicit = credentials().model_copy(update={"device_id": "SECONDDEVICE"})
+    explicit.save(tmp_path / "second" / "config.json")
+
+    assert MatrixIdStore.for_config(explicit).resolve_room(1) == "!original:example.org"
+    assert MatrixIdStore.for_config(default).room_ref("!other:example.org") == 2
+    for config in (default, explicit):
+        store = MatrixIdStore.for_config(config)
+        assert store.resolve_room(1) == "!original:example.org"
+        assert store.resolve_room(2) == "!other:example.org"
+        assert id_store_path(config) == legacy_ids
+    assert list(explicit.config_path.parent.iterdir()) == [explicit.config_path]
+
+
+def test_adjacent_state_wins_over_matching_legacy_state(tmp_path: Path) -> None:
     config = credentials()
-    legacy = e2ee_store_path(config)
-    legacy.mkdir(parents=True)
+    legacy_keys = e2ee_store_path(config)
+    legacy_keys.mkdir(parents=True)
+    legacy_ids = id_store_path(config)
+    MatrixIdStore(legacy_ids).room_ref("!legacy:example.org")
     config.save(tmp_path / "second" / "config.json")
+    adjacent_keys = config.config_path.with_name(legacy_keys.name)
+    adjacent_keys.mkdir()
+    adjacent_ids = config.config_path.with_name(legacy_ids.name)
+    MatrixIdStore(adjacent_ids).room_ref("!adjacent:example.org")
 
-    with FileLock(e2ee_lock_path(legacy)), pytest.raises(Timeout):
-        e2ee_store_path(config)
+    assert e2ee_store_path(config) == adjacent_keys
+    assert MatrixIdStore.for_config(config).resolve_room(1) == "!adjacent:example.org"
+    assert legacy_keys.exists()
+    assert MatrixIdStore(legacy_ids).resolve_room(1) == "!legacy:example.org"
 
-    assert legacy.exists()
-    assert not (config.config_path.parent / legacy.name).exists()
+
+def test_macos_xdg_reuses_native_state_without_loading_native_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.platform", "darwin")
+    native = Path.home() / "Library" / "Application Support" / "matrix-mcp"
+    config = credentials()
+    config.save(native / "config.json")
+    legacy_keys = native / "e2ee-d4418386573216c9"
+    legacy_keys.mkdir()
+    legacy_ids = native / "ids-8f295e37dc5ead90.json"
+    MatrixIdStore(legacy_ids).room_ref("!original:example.org")
+    xdg_config = tmp_path / "xdg" / "matrix-mcp" / "config.json"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config.parent.parent))
+    monkeypatch.setattr(
+        "matrix_mcp.config.user_config_dir", lambda *_a, **_kw: str(xdg_config.parent)
+    )
+
+    with pytest.raises(FileNotFoundError):
+        MatrixMCPConfig.load()
+    config.save(xdg_config)
+    loaded = MatrixMCPConfig.load()
+
+    assert loaded.config_path == xdg_config
+    assert e2ee_store_path(loaded) == legacy_keys
+    assert id_store_path(loaded) == legacy_ids
+    assert MatrixIdStore.for_config(loaded).resolve_room(1) == "!original:example.org"
+    assert list(xdg_config.parent.iterdir()) == [xdg_config]
 
 
 def test_default_state_locations_remain_compatible(

@@ -218,7 +218,7 @@ codex mcp add matrix-second -- matrix-mcp serve --config ~/.config/matrix-mcp-se
 All credential-writing `auth` commands, `auth logout`, all `e2ee` commands, and stdio `serve` accept `--config`.
 Login creates the selected file; commands that read credentials fail if it is missing or unreadable.
 There is no silent fallback to another account.
-Encryption keys and numeric ID state are stored beside that config.
+Existing state beside that config takes precedence; otherwise matching legacy state is reused in place, or new state is created beside the config.
 
 Without `--config`, setting `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/matrix-mcp/config.json` on platforms where platformdirs honors it, even if the file does not exist.
 Where platformdirs ignores XDG, or without either override, existing default config discovery and state locations remain unchanged.

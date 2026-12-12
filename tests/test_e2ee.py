@@ -290,7 +290,7 @@ async def test_setup_uploads_keys_into_a_private_store(
 
 
 @pytest.mark.parametrize("legacy_fallback", [False, True], ids=["platform", "legacy-fallback"])
-async def test_explicit_config_migrates_legacy_keys_and_id_state(
+async def test_explicit_config_reuses_legacy_keys_and_id_state_in_place(
     homeserver: tuple[MatrixMCPConfig, CryptoEndpoint],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -315,24 +315,18 @@ async def test_explicit_config_migrates_legacy_keys_and_id_state(
         (Path.home() / ".config" / "matrix-mcp" / "config.json").unlink()
     loaded = MatrixMCPConfig.load(selected)
 
-    migrated = await MatrixE2EE(loaded).setup()
+    reused = await MatrixE2EE(loaded).setup()
 
-    assert migrated.fingerprint == original.fingerprint
-    assert migrated.store_path == selected.parent / legacy_store.name
-    assert not legacy_store.exists()
+    assert reused.fingerprint == original.fingerprint
+    assert reused.store_path == legacy_store
+    assert legacy_store.exists()
     assert MatrixIdStore.for_config(loaded).resolve_room(1) == "!room:example.org"
-    assert not legacy_ids.exists()
-    assert (selected.parent / legacy_ids.name).exists()
-    # A subsequent open preserves adjacent keys even if old state reappears.
-    legacy_store.mkdir()
-    (legacy_store / "untouched").write_text("old state", encoding="utf-8")
-    MatrixIdStore(legacy_ids).room_ref("!other:example.org")
+    assert legacy_ids.exists()
+    assert list(selected.parent.iterdir()) == [selected]
     assert (
         await MatrixE2EE(MatrixMCPConfig.load(selected)).setup()
     ).fingerprint == original.fingerprint
-    assert (legacy_store / "untouched").read_text(encoding="utf-8") == "old state"
     assert MatrixIdStore.for_config(loaded).resolve_room(1) == "!room:example.org"
-    assert MatrixIdStore(legacy_ids).resolve_room(1) == "!other:example.org"
 
 
 async def test_catch_up_drains_to_device_and_resumes_from_stored_token(

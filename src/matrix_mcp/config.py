@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock
 from platformdirs import user_config_dir
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 APP_NAME = "matrix-mcp"
 
@@ -70,28 +69,35 @@ class MatrixMCPConfig(AuthConfig):
         return self._config_path or default_config_path()
 
     def state_path(self, name: str) -> Path:
-        """Move matching legacy state beside these credentials on first use."""
+        """Select adjacent or matching legacy state without changing either location."""
         path = self.config_path.with_name(name)
         if path.exists():
             return path
-        # State can outlive the config files in either pre-override default directory.
-        for candidate in _default_config_path_candidates():
+        candidates = list(_default_config_path_candidates())
+        if sys.platform == "darwin":
+            # XDG may now hide this former native state directory, but not its keys/refs.
+            candidates.insert(
+                1, Path.home() / "Library" / "Application Support" / APP_NAME / "config.json"
+            )
+        for candidate in candidates:
             legacy = candidate.with_name(name)
-            if legacy == path or not legacy.exists():
-                continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            # E2EE sessions and logout use these locks too. Never move live keys.
-            with FileLock(f"{legacy}.lock", timeout=0), FileLock(f"{path}.lock", timeout=0):
-                if not path.exists() and legacy.exists():
-                    shutil.move(str(legacy), str(path))
-            break
+            if legacy.exists():
+                return legacy
         return path
 
     @classmethod
     def load(cls, path: Path | None = None) -> MatrixMCPConfig:
         resolved_path = (path or default_config_path()).expanduser().absolute()
         data = json.loads(resolved_path.read_text(encoding="utf-8"))
-        config = cls.model_validate(data)
+        try:
+            config = cls.model_validate(data)
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_context=False)
+            fields = sorted(
+                {str(error["loc"][0]) if error["loc"] else "config" for error in errors}
+            )
+            msg = f"Invalid credential fields: {', '.join(fields)}"
+            raise ValueError(msg) from None
         config._config_path = resolved_path  # noqa: SLF001
         return config
 

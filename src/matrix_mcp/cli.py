@@ -528,36 +528,23 @@ def _echo_e2ee_status(status: E2EEStatus) -> None:
 
 
 def _load_credentials(config: Path | None) -> MatrixMCPConfig:
-    from pydantic import ValidationError
-
     from matrix_mcp.config import MatrixMCPConfig
 
     config_path = _resolve_config_path(config)
     try:
         return MatrixMCPConfig.load(config_path)
-    except ValidationError as exc:
-        errors = exc.errors(include_input=False, include_context=False)
-        fields = sorted({str(error["loc"][0]) if error["loc"] else "config" for error in errors})
-        typer.echo(
-            f"Cannot read Matrix MCP credentials from {config_path}: "
-            f"invalid fields: {', '.join(fields)}",
-            err=True,
-        )
-        raise typer.Exit(1) from None
     except (OSError, ValueError) as exc:
         typer.echo(f"Cannot read Matrix MCP credentials from {config_path}: {exc}", err=True)
         raise typer.Exit(1) from exc
 
 
 def _e2ee_store_for(config_path: Path) -> Path | None:
-    from pydantic import ValidationError
-
     from matrix_mcp.config import MatrixMCPConfig
     from matrix_mcp.e2ee import e2ee_store_path
 
     try:
         config = MatrixMCPConfig.load(config_path)
-    except (OSError, ValueError, ValidationError):
+    except (OSError, ValueError):
         return None
     return e2ee_store_path(config) if config.user_id and config.device_id else None
 
