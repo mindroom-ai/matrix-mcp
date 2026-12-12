@@ -6,10 +6,10 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field, field_validator
 
-from matrix_mcp.config import MatrixMCPConfig, default_config_path
-
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from matrix_mcp.config import MatrixMCPConfig
 
 
 class MatrixIdBucket(BaseModel):
@@ -96,4 +96,4 @@ class MatrixIdStore:
 def id_store_path(config: MatrixMCPConfig) -> Path:
     key = f"{config.normalized_homeserver}|{config.user_id or ''}".encode()
     digest = hashlib.sha256(key).hexdigest()[:16]
-    return default_config_path().with_name(f"ids-{digest}.json")
+    return config.config_path.with_name(f"ids-{digest}.json")

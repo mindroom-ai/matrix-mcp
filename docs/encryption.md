@@ -74,7 +74,9 @@ To share a file in an encrypted room, use `matrix_send_message` with `file_path`
 
 ## Where the Keys Live
 
-Keys are stored per device in the default config directory reported by `matrix-mcp config-path`, even when you use `--config`, and only your user can read them.
+Keys are stored per device beside the config file in use, and only your user can read them.
+Use the same `--config` path for login, `serve`, and `e2ee` commands when running several accounts side by side.
+Without an override, the directory is reported by `matrix-mcp config-path`.
 Several `matrix-mcp serve` processes on one machine can share the device; they take turns using the keys.
 !!! tip "One device per machine"
 

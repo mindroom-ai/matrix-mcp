@@ -205,6 +205,25 @@ Logout removes the stored credentials and the device's end-to-end encryption key
 The server runs over stdio and does not expose a local HTTP port during normal MCP operation.
 To serve remote clients instead, see [Authenticated HTTP](hosted.md).
 
+## Run Several Accounts Side by Side
+
+Give each account its own config directory, and use the same `--config` path for every command:
+
+```bash
+matrix-mcp auth sso https://matrix.example.org --config ~/.config/matrix-mcp-second/config.json
+matrix-mcp e2ee verify --config ~/.config/matrix-mcp-second/config.json
+codex mcp add matrix-second -- matrix-mcp serve --config ~/.config/matrix-mcp-second/config.json
+```
+
+All credential-writing `auth` commands, `auth logout`, all `e2ee` commands, and stdio `serve` accept `--config`.
+Login creates the selected file; commands that read credentials fail if it is missing or unreadable.
+There is no silent fallback to another account.
+Encryption keys and numeric ID state are stored beside that config.
+
+Without `--config`, an explicitly set `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/matrix-mcp/config.json`, even if the file does not exist.
+Without either override, existing default config discovery and state locations remain unchanged.
+Use `matrix-mcp config-path` to print the default path for the current environment.
+
 ## Verify
 
 Ask the MCP client to call `matrix_whoami`.

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from platformdirs import user_config_dir
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, PrivateAttr
 
 APP_NAME = "matrix-mcp"
 
 
 def default_config_path() -> Path:
+    if xdg_config_home := os.environ.get("XDG_CONFIG_HOME"):
+        return Path(xdg_config_home).expanduser() / APP_NAME / "config.json"
     candidates = _default_config_path_candidates()
     for candidate in candidates:
         if candidate.exists():
@@ -55,17 +58,26 @@ class AuthConfig(BaseModel):
 
 class MatrixMCPConfig(AuthConfig):
     default_limit: int = 20
+    _config_path: Path | None = PrivateAttr(default=None)
+
+    @property
+    def config_path(self) -> Path:
+        """The file backing these credentials; never serialized into the config."""
+        return self._config_path or default_config_path()
 
     @classmethod
     def load(cls, path: Path | None = None) -> MatrixMCPConfig:
-        resolved_path = path or default_config_path()
+        resolved_path = (path or default_config_path()).expanduser().absolute()
         data = json.loads(resolved_path.read_text(encoding="utf-8"))
-        return cls.model_validate(data)
+        config = cls.model_validate(data)
+        config._config_path = resolved_path  # noqa: SLF001
+        return config
 
     def save(self, path: Path | None = None) -> None:
-        resolved_path = path or default_config_path()
+        resolved_path = (path or self.config_path).expanduser().absolute()
         resolved_path.parent.mkdir(parents=True, exist_ok=True)
         resolved_path.write_text(self.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        self._config_path = resolved_path
 
     @property
     def normalized_homeserver(self) -> str:

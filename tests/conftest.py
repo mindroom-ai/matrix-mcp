@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 def isolated_user_state(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep encryption stores and numeric refs out of the real user config directory."""
+    """Keep credentials, encryption stores, and numeric refs out of real user directories."""
     root: Path = tmp_path_factory.mktemp("config")
-    monkeypatch.setattr("matrix_mcp.e2ee.default_config_path", lambda: root / "config.json")
-    monkeypatch.setattr("matrix_mcp.id_state.default_config_path", lambda: root / "config.json")
+    monkeypatch.setenv("HOME", str(root))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(root / ".config"))

@@ -258,7 +258,7 @@ def megolm_event(event_id: str, content: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_store_path_is_device_specific(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr("matrix_mcp.e2ee.default_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("matrix_mcp.config.default_config_path", lambda: tmp_path / "config.json")
     first = MatrixMCPConfig(
         homeserver="https://matrix.example.com",
         user_id=USER,
@@ -1555,14 +1555,12 @@ async def test_startup_verification_skips_a_request_cancelled_before_sas(
 async def test_emoji_cli_eof_cancels_the_peer_once_and_exits_cleanly(
     homeserver: tuple[MatrixMCPConfig, CryptoEndpoint],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config, endpoint = homeserver
     element = ScriptedElement(endpoint)
     endpoint.other_device = element
     config_path = tmp_path / "config.json"
     config.save(config_path)
-    monkeypatch.setattr("matrix_mcp.e2ee.default_config_path", lambda: config_path)
 
     # Run the CLI off the test loop so the fake homeserver keeps serving it.
     result = await asyncio.to_thread(
@@ -1625,7 +1623,6 @@ async def test_emoji_cli_never_prints_remote_control_characters(
     monkeypatch.setattr(element, "answer", cancel_after_accept)
     config_path = tmp_path / "config.json"
     config.save(config_path)
-    monkeypatch.setattr("matrix_mcp.e2ee.default_config_path", lambda: config_path)
     result = await asyncio.to_thread(
         CliRunner().invoke,
         app,
@@ -1658,7 +1655,6 @@ async def test_emoji_cli_reports_a_connection_failure_during_verification(
     endpoint.other_device = element
     config_path = tmp_path / "config.json"
     config.save(config_path)
-    monkeypatch.setattr("matrix_mcp.e2ee.default_config_path", lambda: config_path)
     sync = AsyncClient.sync
 
     async def disconnect_after_ready(client: AsyncClient, **kwargs: Any) -> object:
