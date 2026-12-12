@@ -220,8 +220,9 @@ Login creates the selected file; commands that read credentials fail if it is mi
 There is no silent fallback to another account.
 Encryption keys and numeric ID state are stored beside that config.
 
-Without `--config`, an explicitly set `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/matrix-mcp/config.json`, even if the file does not exist.
-Without either override, existing default config discovery and state locations remain unchanged.
+Without `--config`, setting `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/matrix-mcp/config.json` on platforms where platformdirs honors it, even if the file does not exist.
+Where platformdirs ignores XDG, or without either override, existing default config discovery and state locations remain unchanged.
+Use `--config` for explicit selection on any platform; HTTP mode rejects this stdio-only option.
 Use `matrix-mcp config-path` to print the default path for the current environment.
 
 ## Verify

@@ -51,12 +51,19 @@ def serve(
 ) -> None:
     """Run stdio, or opt into authenticated HTTP using explicit hosted settings."""
     if transport == "stdio":
+        from matrix_mcp.config import MatrixMCPConfig
         from matrix_mcp.matrix_client import MatrixAPIClient
         from matrix_mcp.mcp_server import create_mcp_server
 
-        credentials = _load_credentials(config)
-        create_mcp_server(client_factory=lambda: MatrixAPIClient(credentials)).run()
+        config_path = _load_credentials(config).config_path
+        create_mcp_server(
+            client_factory=lambda: MatrixAPIClient(MatrixMCPConfig.load(config_path))
+        ).run()
         return
+
+    if config is not None:
+        msg = "--config applies only to stdio"
+        raise typer.BadParameter(msg, param_hint="--config")
 
     from pydantic import ValidationError
 

@@ -12,9 +12,11 @@ APP_NAME = "matrix-mcp"
 
 
 def default_config_path() -> Path:
-    if xdg_config_home := os.environ.get("XDG_CONFIG_HOME"):
-        return Path(xdg_config_home).expanduser() / APP_NAME / "config.json"
     candidates = _default_config_path_candidates()
+    xdg_config_home = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    # Only suppress fallback when platformdirs honored the XDG override.
+    if xdg_config_home and candidates[0] == Path(xdg_config_home) / APP_NAME / "config.json":
+        return candidates[0]
     for candidate in candidates:
         if candidate.exists():
             return candidate
