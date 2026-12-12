@@ -14,5 +14,7 @@ def isolated_user_state(
 ) -> None:
     """Keep encryption stores and numeric refs out of the real user config directory."""
     root: Path = tmp_path_factory.mktemp("config")
-    monkeypatch.setattr("matrix_mcp.e2ee.default_config_path", lambda: root / "config.json")
-    monkeypatch.setattr("matrix_mcp.id_state.default_config_path", lambda: root / "config.json")
+    monkeypatch.setattr("matrix_mcp.e2ee.legacy_default_config_path", lambda: root / "config.json")
+    monkeypatch.setattr(
+        "matrix_mcp.id_state.legacy_default_config_path", lambda: root / "config.json"
+    )

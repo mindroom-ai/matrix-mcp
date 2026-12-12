@@ -1,21 +1,46 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
 from platformdirs import user_config_dir
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, ValidationError
 
 APP_NAME = "matrix-mcp"
 
 
 def default_config_path() -> Path:
+    if (xdg_path := strict_xdg_config_path()) is not None:
+        return xdg_path
+    return legacy_default_config_path()
+
+
+def legacy_default_config_path() -> Path:
+    """Keep the original first-existing-config rule for account state."""
     candidates = _default_config_path_candidates()
     for candidate in candidates:
         if candidate.exists():
             return candidate
     return candidates[0]
+
+
+def strict_xdg_config_path() -> Path | None:
+    """Fail closed on POSIX when a nonblank XDG path matches the platform path."""
+    raw = os.environ.get("XDG_CONFIG_HOME", "")
+    if sys.platform == "win32" or not raw.strip():
+        return None
+    platform_path = Path(user_config_dir(APP_NAME, appauthor=False)) / "config.json"
+    # platformdirs versions differ in whether they trim the environment value.
+    # A native-path coincidence is deliberately strict even if XDG was ignored.
+    if platform_path in (
+        Path(raw) / APP_NAME / "config.json",
+        Path(raw.strip()) / APP_NAME / "config.json",
+    ):
+        return platform_path
+    return None
 
 
 def _default_config_path_candidates() -> tuple[Path, ...]:
@@ -60,7 +85,15 @@ class MatrixMCPConfig(AuthConfig):
     def load(cls, path: Path | None = None) -> MatrixMCPConfig:
         resolved_path = path or default_config_path()
         data = json.loads(resolved_path.read_text(encoding="utf-8"))
-        return cls.model_validate(data)
+        try:
+            return cls.model_validate(data)
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_context=False)
+            fields = sorted(
+                {str(error["loc"][0]) if error["loc"] else "config" for error in errors}
+            )
+            msg = f"Invalid credential fields: {', '.join(fields)}"
+            raise ValueError(msg) from None
 
     def save(self, path: Path | None = None) -> None:
         resolved_path = path or default_config_path()

@@ -34,7 +34,7 @@ Room refs also work for the room member and room detail tools.
 History, reply, reaction, edit, redaction, media, invitation, join and leave, and catch-up tools take raw Matrix IDs, in both modes.
 Authenticated HTTP mode uses raw Matrix IDs everywhere.
 
-Numeric refs are stored in a per-homeserver and per-user state file next to the credentials.
+Numeric refs are stored in a per-homeserver and per-user state file in the [default state directory](encryption.md#where-the-keys-live). `--config` selects credentials only and does not relocate refs.
 If a ref is unknown, list or read the relevant room or thread first.
 
 ## Safety

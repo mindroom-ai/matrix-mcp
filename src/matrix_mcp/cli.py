@@ -47,13 +47,28 @@ def serve(
         "--static-client",
         help="Pre-registered public OAuth client as CLIENT_ID=CALLBACK_URI; repeat as needed",
     ),
+    config: Path | None = typer.Option(None, "--config", help="Config file to read (stdio only)"),
 ) -> None:
     """Run stdio, or opt into authenticated HTTP using explicit hosted settings."""
     if transport == "stdio":
+        from matrix_mcp.config import MatrixMCPConfig
+        from matrix_mcp.matrix_client import MatrixAPIClient
         from matrix_mcp.mcp_server import create_mcp_server
 
-        create_mcp_server().run()
+        if config is not None:
+            config_path = config.absolute()
+            _load_credentials(config_path)
+            server = create_mcp_server(
+                client_factory=lambda: MatrixAPIClient(MatrixMCPConfig.load(config_path))
+            )
+        else:
+            server = create_mcp_server()
+        server.run()
         return
+
+    if config is not None:
+        msg = "--config applies only to stdio"
+        raise typer.BadParameter(msg, param_hint="--config")
 
     from pydantic import ValidationError
 

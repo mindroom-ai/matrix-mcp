@@ -205,6 +205,30 @@ Logout removes the stored credentials and the device's end-to-end encryption key
 The server runs over stdio and does not expose a local HTTP port during normal MCP operation.
 To serve remote clients instead, see [Authenticated HTTP](hosted.md).
 
+## Run Several Accounts Side by Side
+
+Give each account its own config directory, and use the same `--config` path for every command:
+
+```bash
+matrix-mcp auth sso https://matrix.example.org --config ~/.config/matrix-mcp-second/config.json
+matrix-mcp e2ee verify --config ~/.config/matrix-mcp-second/config.json
+codex mcp add matrix-second -- matrix-mcp serve --config ~/.config/matrix-mcp-second/config.json
+```
+
+Config paths are literal; only your shell expands an unquoted `~`.
+For MCP clients configured without a shell, use an absolute path such as `/home/alice/.config/matrix-mcp-second/config.json`.
+
+All credential-writing `auth` commands, `auth logout`, all `e2ee` commands, and stdio `serve` accept `--config`.
+Login creates the selected file; commands that read credentials fail if it is missing or unreadable, without silently selecting another account.
+`--config` selects credentials only. E2EE keys and numeric refs keep their [original default state paths](encryption.md#where-the-keys-live); nothing is moved or searched for. Keep the same `XDG_CONFIG_HOME` setting for login and serve.
+
+On POSIX, a nonblank `XDG_CONFIG_HOME` selects credentials strictly when its raw or trimmed value produces the same path as platformdirs. A missing file then fails without falling back to `~/.config`.
+This also applies when XDG coincides with the native macOS path, even if platformdirs ignored the variable: failing closed is intentional.
+Windows, whitespace-only XDG values, and XDG values that do not match the platform path retain original default discovery.
+Without `--config`, `serve` can initialize and list tools before login, with any XDG setting. Credential lookup remains strict on each tool call: missing selected credentials fail without fallback, and login is picked up without restarting the server.
+`serve --config` checks credentials at startup; explicit paths are pinned and re-read for each client.
+HTTP mode rejects `--config`. Use `matrix-mcp config-path` to print the default credential path.
+
 ## Verify
 
 Ask the MCP client to call `matrix_whoami`.
