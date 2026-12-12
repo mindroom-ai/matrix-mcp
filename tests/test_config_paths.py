@@ -76,15 +76,19 @@ def test_missing_selected_config_never_falls_back(
     assert not selected.exists()
 
 
-@pytest.mark.parametrize("path_argument", ["second/config.json", "~/second/config.json"])
+@pytest.mark.parametrize("path_argument", ["second/config.json", "./~/second/config.json"])
 def test_serve_pins_explicit_path_and_reloads_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path_argument: str
 ) -> None:
-    monkeypatch.chdir(tmp_path)
-    selected = tmp_path / "second" / "config.json"
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    selected = work / path_argument
     credentials().save(selected)
     fallback = credentials().model_copy(update={"user_id": "@bob:example.org"})
     fallback.save()
+    home_config = Path.home() / "second" / "config.json"
+    fallback.save(home_config)
 
     async def exercise_session(server: FastMCP) -> None:
         monkeypatch.chdir(selected.parent)
@@ -99,6 +103,27 @@ def test_serve_pins_explicit_path_and_reloads_credentials(
     monkeypatch.setattr(FastMCP, "run", lambda server: asyncio.run(exercise_session(server)))
     result = CliRunner().invoke(app, ["serve", "--config", path_argument])
     assert result.exit_code == 0, result.exception
+    assert MatrixMCPConfig.load(home_config) == fallback
+
+
+def test_logout_uses_literal_tilde_path_without_touching_home_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    selected = work / "~" / "second" / "config.json"
+    config = credentials().model_copy(update={"device_id": None})
+    config.save(selected)
+    home_config = Path.home() / "second" / "config.json"
+    other = config.model_copy(update={"user_id": "@bob:example.org"})
+    other.save(home_config)
+
+    result = CliRunner().invoke(app, ["auth", "logout", "--config", "./~/second/config.json"])
+
+    assert result.exit_code == 0, result.exception
+    assert not selected.exists()
+    assert MatrixMCPConfig.load(home_config) == other
 
 
 @pytest.mark.parametrize("override", ["", "   "])

@@ -56,7 +56,7 @@ def serve(
         from matrix_mcp.mcp_server import create_mcp_server
 
         if config is not None:
-            config_path = config.expanduser().absolute()
+            config_path = config.absolute()
             _load_credentials(config_path)
             server = create_mcp_server(
                 client_factory=lambda: MatrixAPIClient(MatrixMCPConfig.load(config_path))
@@ -555,7 +555,7 @@ def _e2ee_store_for(config_path: Path) -> Path | None:
 
 def _resolve_config_path(config: Path | None) -> Path:
     if config is not None:
-        return config.expanduser()
+        return config
     from matrix_mcp.config import default_config_path
 
     return default_config_path()

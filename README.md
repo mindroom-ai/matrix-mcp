@@ -48,6 +48,7 @@ matrix-mcp serve --config ~/.config/matrix-mcp-second/config.json
 ```
 
 Missing explicit configs fail without silently falling back to another account.
+Only the shell expands an unquoted `~`; for non-shell MCP client settings, use an absolute path such as `/home/alice/.config/matrix-mcp-second/config.json`.
 `--config` selects credentials only; it does not relocate encryption keys or numeric refs. Keep the same `XDG_CONFIG_HOME` setting for login and serve.
 
 [Getting Started](https://matrix-mcp.mindroom.chat/getting-started/) covers SSO providers, logging in over SSH or on a headless machine, password and access-token login, and homeservers behind access gateways such as Cloudflare Access.

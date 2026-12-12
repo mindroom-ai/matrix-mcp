@@ -215,6 +215,9 @@ matrix-mcp e2ee verify --config ~/.config/matrix-mcp-second/config.json
 codex mcp add matrix-second -- matrix-mcp serve --config ~/.config/matrix-mcp-second/config.json
 ```
 
+Config paths are literal; only your shell expands an unquoted `~`.
+For MCP clients configured without a shell, use an absolute path such as `/home/alice/.config/matrix-mcp-second/config.json`.
+
 All credential-writing `auth` commands, `auth logout`, all `e2ee` commands, and stdio `serve` accept `--config`.
 Login creates the selected file; commands that read credentials fail if it is missing or unreadable, without silently selecting another account.
 `--config` selects credentials only. E2EE keys and numeric refs keep their [original default state paths](encryption.md#where-the-keys-live); nothing is moved or searched for. Keep the same `XDG_CONFIG_HOME` setting for login and serve.
