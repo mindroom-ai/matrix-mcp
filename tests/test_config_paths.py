@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from click import unstyle
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from typer.testing import CliRunner
@@ -119,11 +120,13 @@ def test_serve_reloads_pinned_config_after_relogin_and_logout(
 
 def test_http_rejects_explicit_config(tmp_path: Path) -> None:
     result = CliRunner().invoke(
-        app, ["serve", "--transport", "http", "--config", str(tmp_path / "config.json")]
+        app,
+        ["serve", "--transport", "http", "--config", str(tmp_path / "config.json")],
+        env={"COLUMNS": "120"},
     )
 
     assert result.exit_code == 2
-    assert "--config applies only to stdio" in result.output
+    assert "--config applies only to stdio" in " ".join(unstyle(result.output).split())
 
 
 @pytest.mark.parametrize("xdg", ["override", " "], ids=["set", "whitespace"])
