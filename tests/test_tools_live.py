@@ -1,4 +1,4 @@
-"""Room, search, and moderation tools against a real homeserver.
+"""Room, search, moderation, scheduling, and image tools against a real homeserver.
 
 Opt in by pointing the test at a disposable homeserver that allows registration
 with a token:
@@ -9,14 +9,20 @@ with a token:
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import os
+from datetime import datetime, timedelta
+from io import BytesIO
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 from fastmcp import Client
+from PIL import Image
 
 from matrix_mcp.config import MatrixMCPConfig
 from matrix_mcp.id_state import MatrixIdStore
@@ -231,3 +237,108 @@ async def test_room_search_and_moderation_tools_against_a_real_homeserver(  # no
         ordered = [entry["room_id"] for entry in listed["result"]]
         assert ordered[0] == space
         assert ordered.index(room) < ordered.index(direct["room_id"])
+
+
+def picture(size: tuple[int, int], color: str) -> bytes:
+    output = BytesIO()
+    Image.new("RGB", size, color).save(output, "PNG")
+    return output.getvalue()
+
+
+def shown_images(result: Any) -> list[Image.Image]:
+    return [
+        Image.open(BytesIO(base64.b64decode(block.data)))
+        for block in result.content
+        if block.type == "image"
+    ]
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+async def test_scheduled_messages_and_images_against_a_real_homeserver(
+    tmp_path: Path,
+    encrypted: bool,  # noqa: FBT001 - Test parameter.
+) -> None:
+    suffix = uuid4().hex[:8]
+    alice = await register(f"alice{suffix}")
+    bob = await register(f"bob{suffix}")
+    config = MatrixMCPConfig(
+        homeserver=HOMESERVER,
+        user_id=alice["user_id"],
+        device_id=alice["device_id"],
+        access_token=alice["access_token"],
+    )
+    server = create_mcp_server(
+        lambda: MatrixAPIClient(config=config, id_store=MatrixIdStore(tmp_path / "ids.json"))
+    )
+    async with Client(server) as client:
+        direct = await call(
+            client, "matrix_create_dm", {"user_id": bob["user_id"], "encrypted": encrypted}
+        )
+        room = direct["room_id"]
+
+        soon = (datetime.now(ZoneInfo("Asia/Seoul")) + timedelta(seconds=15)).replace(tzinfo=None)
+        later = datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None) + timedelta(hours=3)
+        due = await call(
+            client,
+            "matrix_schedule_message",
+            {
+                "room_id": room,
+                "body": "On **time**",
+                "send_at": soon.isoformat(),
+                "timezone": "Asia/Seoul",
+            },
+        )
+        canceled = await call(
+            client,
+            "matrix_schedule_message",
+            {
+                "room_id": room,
+                "body": "Never",
+                "send_at": later.isoformat(),
+                "timezone": "America/New_York",
+            },
+        )
+        assert due["encrypted"] is encrypted
+        waiting = await call(client, "matrix_list_scheduled_messages", {"timezone": "Asia/Seoul"})
+        assert [entry["delay_id"] for entry in waiting["messages"]] == [
+            due["delay_id"],
+            canceled["delay_id"],
+        ]
+        assert waiting["messages"][0]["send_at"][:19] == soon.isoformat()[:19]
+        assert waiting["messages"][0]["body"] == (None if encrypted else "On **time**")
+        await call(client, "matrix_cancel_scheduled_message", {"delay_id": canceled["delay_id"]})
+        recent = await call(client, "matrix_read_room_recent", {"room_id": room})
+        assert "On **time**" not in [event["body"] for event in recent["result"]]
+
+        async with asyncio.timeout(30):
+            while not (arrivals := [event for event in recent["result"] if event["body"]]):
+                await asyncio.sleep(1)
+                recent = await call(client, "matrix_read_room_recent", {"room_id": room})
+        [arrived] = arrivals
+        assert arrived["body"] == "On **time**"
+        assert arrived["encrypted"] is encrypted
+        late = arrived["timestamp_ms"] / 1000 - datetime.fromisoformat(due["send_at"]).timestamp()
+        assert -1 < late < 3
+        waiting = await call(client, "matrix_list_scheduled_messages", {})
+        assert waiting == {"messages": []}
+
+        for name, size, color in (("old.png", (30, 20), "red"), ("new.png", (900, 3000), "blue")):
+            path = tmp_path / name
+            path.write_bytes(picture(size, color))
+            await client.call_tool(
+                "matrix_send_message",
+                {"room_id": room, "file_path": str(path), "body": f"Caption of {name}"},
+            )
+        [listed] = (await call(client, "matrix_list_rooms", {}))["result"]
+        seen = await client.call_tool(
+            "matrix_read_room_recent", {"room_id": listed["id"], "max_images": 2}
+        )
+        newest = seen.structured_content["result"][0]
+        assert newest["msgtype"] == "m.image"
+        assert newest["body"] == "Caption of new.png"
+        assert newest["media"]["filename"] == "new.png"
+        new, old = shown_images(seen)
+        assert new.size == (470, 1568)
+        assert old.size == (30, 20)
+        history = await client.call_tool("matrix_read_history", {"room_id": room, "max_images": 1})
+        assert [image.size for image in shown_images(history)] == [(470, 1568)]

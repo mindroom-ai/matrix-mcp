@@ -671,6 +671,17 @@ class MatrixEvents:
             raise ValueError(msg)
         return decrypted
 
+    async def seal(
+        self, room_id: str, event_type: str, content: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]]:
+        """Return the event type and content to send, encrypted when the room is."""
+        if not await self.http.room_is_encrypted(room_id):
+            return event_type, content
+        if self.crypto is None:
+            msg = "Sending to end-to-end encrypted Matrix rooms is not supported in this mode"
+            raise RuntimeError(msg)
+        return await self.crypto.encrypt(room_id, event_type, content)
+
     async def _send(
         self,
         room_id: str,
@@ -679,11 +690,7 @@ class MatrixEvents:
         transaction: str,
     ) -> str:
         room = quote_matrix_id(room_id, sigil="!", label="room ID")
-        if await self.http.room_is_encrypted(room_id):
-            if self.crypto is None:
-                msg = "Sending to end-to-end encrypted Matrix rooms is not supported in this mode"
-                raise RuntimeError(msg)
-            event_type, content = await self.crypto.encrypt(room_id, event_type, content)
+        event_type, content = await self.seal(room_id, event_type, content)
         payload = await self.http.json(
             "PUT",
             f"/_matrix/client/v3/rooms/{room}/send/{event_type}/{transaction}",

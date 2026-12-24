@@ -13,6 +13,7 @@ from matrix_mcp.config import MatrixMCPConfig
 from matrix_mcp.conversation_tools import (
     ConversationTools,
     EventID,
+    MaxImages,
     RoomID,
     UserID,
     register_conversation_tools,
@@ -29,6 +30,7 @@ from matrix_mcp.matrix_client import (
     NioMatrixDriver,
     RoomSort,
 )
+from matrix_mcp.matrix_images import with_images
 from matrix_mcp.mcp_server import register_core_tools, register_room_profile_tools
 
 if TYPE_CHECKING:
@@ -135,17 +137,29 @@ class HostedMatrixTools:
         async with self.client() as client:
             return await client.search_users(search_term, limit=limit)
 
-    async def matrix_read_room_recent(self, room_id: RoomID, limit: int = 20) -> list[MatrixEvent]:
-        """Read recent messages and attachments from a raw Matrix room ID."""
+    async def matrix_read_room_recent(
+        self, room_id: RoomID, limit: int = 20, max_images: MaxImages = 3
+    ) -> list[MatrixEvent]:
+        """Read recent messages from a raw Matrix room ID, with images to view.
+
+        Includes the newest max_images images themselves; other attachments as metadata.
+        """
         async with self.client() as client:
-            return await client.read_room_recent(room_id, limit=limit)
+            events = await client.read_room_recent(room_id, limit=limit)
+            images = await client.read_images(room_id, events, max_images)
+        return with_images(events, images)
 
     async def matrix_read_thread(
-        self, room_id: RoomID, thread_id: EventID, limit: int = 50
+        self, room_id: RoomID, thread_id: EventID, limit: int = 50, max_images: MaxImages = 3
     ) -> list[MatrixEvent]:
-        """Read a thread root and recent replies using raw Matrix IDs."""
+        """Read a thread root and recent replies using raw Matrix IDs, with images to view.
+
+        Includes the newest max_images images themselves; other attachments as metadata.
+        """
         async with self.client() as client:
-            return await client.read_thread(room_id, thread_id, limit=limit)
+            events = await client.read_thread(room_id, thread_id, limit=limit)
+            images = await client.read_images(room_id, events[::-1], max_images)
+        return with_images(events, images)
 
     async def matrix_send_message(
         self,

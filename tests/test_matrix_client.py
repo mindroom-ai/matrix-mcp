@@ -35,6 +35,7 @@ class FakeDriver:
     def __init__(self) -> None:
         self.sent: list[tuple[str, str, str | None, list[str] | None]] = []
         self.files: list[tuple[str, str, str | None, str | None, str | None]] = []
+        self.captions: list[str | None] = []
         self.room_member_calls = 0
 
     async def whoami(self) -> dict[str, str | None]:
@@ -90,7 +91,7 @@ class FakeDriver:
         self.sent.append((room_id, body, thread_id, mentions))
         return "$sent"
 
-    async def send_file(
+    async def send_file(  # noqa: PLR0913 - Matrix attachment metadata.
         self,
         room_id: str,
         file_path: str,
@@ -98,8 +99,10 @@ class FakeDriver:
         thread_id: str | None = None,
         filename: str | None = None,
         content_type: str | None = None,
+        caption: str | None = None,
     ) -> str:
         self.files.append((room_id, file_path, thread_id, filename, content_type))
+        self.captions.append(caption)
         return "$file"
 
 
@@ -1320,6 +1323,51 @@ async def test_send_file_encrypts_attachment_for_encrypted_rooms(
         "hashes": {"sha256": "hash"},
     }
     assert content["info"] == {"mimetype": "text/plain", "size": 11}
+
+
+@pytest.mark.parametrize(
+    ("filename", "msgtype"),
+    [
+        ("shot.png", "m.image"),
+        ("clip.mp4", "m.video"),
+        ("voice.mp3", "m.audio"),
+        ("report.pdf", "m.file"),
+        ("unknown", "m.file"),
+    ],
+)
+async def test_send_file_uses_the_message_type_of_its_content(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, filename: str, msgtype: str
+) -> None:
+    driver = nio_driver(monkeypatch)
+    sends = record_sends(driver, monkeypatch, encrypted=False)
+    path = tmp_path / filename
+    path.write_bytes(b"content")
+
+    await driver.send_file("!room:example.com", str(path))
+
+    [(_, _, content)] = sends
+    assert content["msgtype"] == msgtype
+    assert content["body"] == content["filename"] == filename
+
+
+async def test_send_file_puts_a_markdown_caption_next_to_the_file_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    driver = nio_driver(monkeypatch)
+    sends = record_sends(driver, monkeypatch, encrypted=True)
+    path = tmp_path / "shot.png"
+    path.write_bytes(b"content")
+
+    await driver.send_file(
+        "!room:example.com", str(path), thread_id="$root", caption="See **this**"
+    )
+
+    [(_, _, content)] = sends
+    assert content["body"] == "See **this**"
+    assert content["formatted_body"] == "<p>See <strong>this</strong></p>"
+    assert content["filename"] == "shot.png"
+    assert content["m.relates_to"]["event_id"] == "$root"
+    assert content["file"]["url"] == "mxc://example.com/report"
 
 
 async def test_read_thread_decrypts_encrypted_replies_and_keeps_unreadable_ones(

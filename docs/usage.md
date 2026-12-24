@@ -4,7 +4,7 @@ icon: lucide/wrench
 
 # Tool Reference
 
-Matrix MCP exposes 43 tools.
+Matrix MCP exposes 46 tools.
 Each one runs as the connected Matrix account, with that account's permissions, and declares whether it only reads or also writes.
 Unless a section says otherwise, the same tools are available in local stdio mode and in [authenticated HTTP](hosted.md) mode.
 
@@ -13,6 +13,7 @@ Unless a section says otherwise, the same tools are available in local stdio mod
 | [Session and rooms](#session-and-rooms) | `matrix_whoami`, `matrix_list_rooms`, `matrix_get_room_info`, `matrix_set_room_name`, `matrix_set_room_topic`, `matrix_set_room_avatar`, `matrix_get_space_hierarchy` |
 | [Reading](#reading) | `matrix_read_room_recent`, `matrix_read_thread`, `matrix_list_threads`, `matrix_read_history`, `matrix_get_event_context`, `matrix_search_messages`, `matrix_get_reactions`, `matrix_get_read_receipts` |
 | [Writing](#writing) | `matrix_send_message`, `matrix_reply`, `matrix_react`, `matrix_edit_message`, `matrix_redact_event`, `matrix_pin_message`, `matrix_unpin_message` |
+| [Scheduled messages](#scheduled-messages) | `matrix_schedule_message`, `matrix_list_scheduled_messages`, `matrix_cancel_scheduled_message` |
 | [Membership](#membership) | `matrix_list_room_members`, `matrix_search_users`, `matrix_invite_user`, `matrix_list_invitations`, `matrix_join_room`, `matrix_leave_room`, `matrix_create_room`, `matrix_create_dm` |
 | [Moderation](#moderation) | `matrix_get_power_levels`, `matrix_set_power_level`, `matrix_kick_user`, `matrix_ban_user`, `matrix_unban_user` |
 | [Profiles](#profiles) | `matrix_get_profile`, `matrix_set_display_name`, `matrix_set_avatar` |
@@ -46,7 +47,7 @@ Matrix MCP is built so that an agent can read freely and writes only when asked:
 - It refuses to kick or ban the connected account, to lower its own power level, or to change a room creator's level.
 - Reading never moves read markers.
   `matrix_mark_read` is a separate, explicit call that sends a private receipt by default.
-- Uploads and downloads are capped at 5 MiB, and sync snapshots at 2 MiB of JSON.
+- Uploads and downloads are capped at 5 MiB (20 MiB for images shown in reads), and sync snapshots at 2 MiB of JSON.
 - Edits and redactions are limited to the connected account's own events.
 - Matrix MCP never asks for administrator, appservice, or provisioning credentials.
 
@@ -124,6 +125,23 @@ Returned events include:
 | `thread_ref` | Numeric event ref for the thread root |
 | `encrypted` | Whether the message was end-to-end encrypted |
 | `decryption_error` | Why an encrypted message could not be read, if it could not |
+
+### Images
+
+```text
+matrix_read_room_recent(room_id=1, max_images=5)
+matrix_read_thread(room_id=1, thread_id=42, max_images=0)
+```
+
+`matrix_read_room_recent`, `matrix_read_thread`, `matrix_read_history`, and `matrix_get_event_context` return images next to the messages, so a model that can see images looks at the screenshot instead of only reading its file name.
+Each image follows a line naming the event it belongs to.
+`max_images` picks how many, newest first: 3 by default, at most 10, and `0` for text only.
+Event context instead starts with the requested event's own image, then takes the nearest ones before and after it.
+
+PNG, JPEG, GIF (first frame), and WebP images up to 20 MiB and 16 megapixels (50 for JPEG) are scaled down to at most 1568 pixels per side and sent as JPEG.
+Images in encrypted rooms are decrypted first, in local mode.
+An image that cannot be shown leaves a line saying why; the messages are returned either way.
+Use `matrix_download_media` for the original file.
 
 ### Threads
 
@@ -220,9 +238,12 @@ matrix_send_message(room_id=1, body="reply", thread_id=42)
 matrix_send_message(room_id=1, body="Could you check this?", mentions=["@helper:example.com"])
 matrix_send_message(room_id=1, file_path="workspace/report.txt")
 matrix_send_message(room_id=1, file_path="workspace/report.txt", thread_id=42)
+matrix_send_message(room_id=1, file_path="workspace/chart.png", body="Coverage is **up**")
 ```
 
 Pass `body` for text or `file_path` for a local file; `filename` and `content_type` optionally override what is sent for a file.
+With both, `body` is the file's caption.
+Images, video, and audio are sent as such, so chat apps show them inline.
 `mentions` takes full Matrix user IDs and adds explicit mentions, which is how you address a specific person or agent; it works for text messages only.
 In encrypted rooms, text and files are both sent encrypted.
 Local file sends are a stdio feature; authenticated HTTP mode sends text only and uses [Media](#media) for files.
@@ -257,6 +278,35 @@ matrix_unpin_message(room_id="!room:example.com", event_id="$runbook")
 Pinning adds a message to the room's pinned list, which chat apps show at the top of the room; unpinning removes it.
 Both return the updated `pinned` list, and `changed: false` when nothing needed to change.
 Changing pins requires the room permission to send `m.room.pinned_events`.
+
+## Scheduled Messages
+
+```text
+matrix_schedule_message(room_id="!room:example.com", body="Standup time!", send_at="2027-01-15T09:00", timezone="Asia/Seoul")
+matrix_schedule_message(room_id="!room:example.com", body="Release is out", send_at="2027-01-15T09:00-05:00", thread_id="$root")
+matrix_list_scheduled_messages(timezone="Asia/Seoul")
+matrix_cancel_scheduled_message(delay_id="delay-id")
+```
+
+The homeserver holds the message and sends it at `send_at`, so neither Matrix MCP nor the agent needs to be running then.
+`send_at` is the wall-clock time in `timezone`, an IANA name such as `Asia/Seoul` or `America/New_York`; without `timezone`, it must end in a UTC offset.
+Daylight saving time is taken into account.
+A time without any time zone is refused rather than guessed, as is a time that the clock change skips or repeats, and an offset that contradicts `timezone`.
+The result shows `send_at` in that time zone and `send_at_utc`.
+
+The list shows the connected account's waiting messages, soonest first; pass a `delay_id` to cancel one.
+To change a message, cancel it and schedule a new one.
+
+!!! note "Needs homeserver support"
+
+    Scheduling uses delayed events ([MSC4140](https://github.com/matrix-org/matrix-spec-proposals/pull/4140)).
+    Matrix MCP checks that the homeserver allows them and how far ahead, and refuses anything else instead of sending early.
+    Tuwunel allows 24 hours by default (`max_delay_s` under `[global.rooms.delayed_events]`); Synapse needs `max_event_delay_duration` to be set.
+
+!!! warning "Encryption is decided when you schedule"
+
+    In an encrypted room, the message is encrypted before the homeserver stores it, for the devices in the room at that time: people and devices that join later cannot read it.
+    If a room turns on encryption after you schedule, the message still arrives as plaintext; cancel it and schedule it again.
 
 ## Membership
 
@@ -361,7 +411,7 @@ matrix_download_media(media_url="mxc://example.com/sealed", room_id="!room:examp
 Uploads return `content_uri`, filename, MIME type, and decoded byte size.
 Pass `content_type` as a bare MIME type/subtype, such as `image/png`, without parameters.
 Use the returned URI to send a file, or pass an uploaded image as `avatar_url` to an avatar setter.
-`matrix_send_media` accepts an optional `thread_id` and `transaction_id`.
+`matrix_send_media` accepts an optional `caption`, `thread_id`, and `transaction_id`.
 Downloads return base64 content and metadata; pass the message's `room_id` and `event_id` as well to download an encrypted attachment.
 
 Each upload or download is limited to 5 MiB of decoded data.

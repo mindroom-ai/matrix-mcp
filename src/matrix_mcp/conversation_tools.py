@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from fastmcp import FastMCP  # noqa: TC002 - FastMCP resolves tool annotations at runtime.
@@ -15,6 +16,7 @@ from matrix_mcp.matrix_events import (  # noqa: TC001
     SearchPage,
     ThreadPage,
 )
+from matrix_mcp.matrix_images import load_images, with_images
 from matrix_mcp.matrix_media import (
     MAX_SAFE_JSON_INTEGER,
     MXC_URI_PATTERN,
@@ -30,6 +32,11 @@ from matrix_mcp.matrix_rooms import (  # noqa: TC001
     ReceiptList,
     SpaceHierarchy,
     UnreadPage,
+)
+from matrix_mcp.matrix_schedule import (  # noqa: TC001
+    MatrixSchedule,
+    ScheduledMessage,
+    ScheduledMessages,
 )
 
 if TYPE_CHECKING:
@@ -50,6 +57,9 @@ class ConversationClient(Protocol):
     @property
     def moderation(self) -> MatrixModeration: ...
 
+    @property
+    def schedule(self) -> MatrixSchedule: ...
+
 
 RoomID = Annotated[str, Field(pattern=r"^![^\s:/?#]+(?::[^\s/?#]+)?$")]
 RoomIDOrAlias = Annotated[
@@ -68,6 +78,15 @@ ContentType = Annotated[
 MediaBase64 = Annotated[str, Field(max_length=6_990_508)]
 Cursor = Annotated[str, Field(min_length=1)]
 PowerLevel = Annotated[int, Field(ge=-(2**53) + 1, le=2**53 - 1)]
+
+
+MaxImages = Annotated[
+    int, Field(ge=0, le=10, description="How many images to include for viewing; 0 for none.")
+]
+TimeZoneName = Annotated[
+    str,
+    Field(min_length=1, description="IANA timezone name, such as Asia/Seoul or America/New_York."),
+]
 
 
 class EventActionResult(BaseModel):
@@ -102,30 +121,44 @@ class ConversationTools:
         room_id: RoomID,
         limit: Annotated[int, Field(ge=1, le=100)] = 20,
         before: str | None = None,
+        max_images: MaxImages = 3,
     ) -> HistoryPage:
-        """Read newest-first history without marking it read.
+        """Read newest-first history without marking it read, with its newest images to view.
 
         Edits use valid server bundles, replacements returned in the page, and a bounded
         advertised recovery scan. Original content can remain when the homeserver omits both
         direct sources.
         """
         async with self.client() as client:
-            return await client.events.history(room_id, limit=limit, before=before)
+            page = await client.events.history(room_id, limit=limit, before=before)
+            images = await load_images(
+                client.events, client.media, room_id, page.events, max_images
+            )
+        return with_images(page, images)
 
     async def matrix_get_event_context(
         self,
         room_id: RoomID,
         event_id: EventID,
         limit: Annotated[int, Field(ge=1, le=50)] = 10,
+        max_images: MaxImages = 3,
     ) -> EventContext:
         """Read one event and bounded surrounding events without marking the room read.
+
+        Includes images to view, nearest to the requested event first.
 
         Edits use valid server bundles, replacements returned in the context, and a bounded
         advertised recovery scan. Original content can remain when the homeserver omits both
         direct sources.
         """
         async with self.client() as client:
-            return await client.events.context(room_id, event_id, limit=limit)
+            context = await client.events.context(room_id, event_id, limit=limit)
+            around = zip_longest(context.events_before, context.events_after)
+            nearest_first = [context.event, *(event for pair in around for event in pair if event)]
+            images = await load_images(
+                client.events, client.media, room_id, nearest_first, max_images
+            )
+        return with_images(context, images)
 
     async def matrix_reply(
         self,
@@ -200,6 +233,61 @@ class ConversationTools:
                 transaction_id=transaction_id,
             )
         return EventActionResult(event_id=result)
+
+    async def matrix_schedule_message(  # noqa: PLR0913 - MCP exposes message fields directly.
+        self,
+        room_id: RoomID,
+        body: Annotated[str, Field(min_length=1)],
+        send_at: Annotated[
+            str,
+            Field(description="ISO 8601 date and time, such as 2027-01-15T09:00."),
+        ],
+        timezone: TimeZoneName | None = None,
+        thread_id: EventID | None = None,
+        mentions: list[UserID] | None = None,
+        transaction_id: TransactionID | None = None,
+    ) -> ScheduledMessage:
+        """Schedule text to be sent later, only when the user explicitly requests it.
+
+        send_at is the wall-clock time in timezone; without timezone it must end in a UTC
+        offset. Use the timezone of the person whose clock the user means, and ask when that is
+        unclear. The homeserver sends it even when this server is not running. Confirm the
+        returned send_at to the user. Markdown text is rendered to Matrix HTML.
+
+        Encryption is decided now: if the room turns on encryption before send_at, the message
+        still arrives as plaintext. Cancel and reschedule it then.
+        """
+        async with self.client() as client:
+            return await client.schedule.message(
+                room_id,
+                body,
+                send_at=send_at,
+                timezone=timezone,
+                thread_id=thread_id,
+                mentions=mentions,
+                transaction_id=transaction_id,
+            )
+
+    async def matrix_list_scheduled_messages(
+        self, timezone: TimeZoneName | None = None
+    ) -> ScheduledMessages:
+        """List your messages still waiting to be sent, soonest first, with times in timezone.
+
+        Times are in UTC when timezone is omitted. Text of encrypted messages is not shown.
+        """
+        async with self.client() as client:
+            return await client.schedule.pending(timezone=timezone)
+
+    async def matrix_cancel_scheduled_message(
+        self, delay_id: Annotated[str, Field(min_length=1)]
+    ) -> StatusResult:
+        """Cancel a scheduled message only when explicitly requested.
+
+        To change its text or time, cancel it and schedule a new one.
+        """
+        async with self.client() as client:
+            await client.schedule.cancel(delay_id)
+        return StatusResult(status="canceled")
 
     async def matrix_search_messages(
         self,
@@ -476,10 +564,11 @@ class ConversationTools:
         filename: Filename,
         content_type: ContentType = "application/octet-stream",
         size: Annotated[int | None, Field(ge=0, le=MAX_SAFE_JSON_INTEGER)] = None,
+        caption: str | None = None,
         thread_id: EventID | None = None,
         transaction_id: TransactionID | None = None,
     ) -> EventActionResult:
-        """Send uploaded media only when explicitly requested, optionally in a thread.
+        """Send uploaded media only when explicitly requested, with an optional Markdown caption.
 
         Refuses end-to-end encrypted rooms; use matrix_send_message with file_path there.
         """
@@ -490,6 +579,7 @@ class ConversationTools:
                 filename,
                 content_type=content_type,
                 size=size,
+                caption=caption,
                 thread_id=thread_id,
                 transaction_id=transaction_id,
             )
@@ -510,6 +600,7 @@ def register_conversation_tools(server: FastMCP, tools: ConversationTools) -> No
         "matrix_list_invitations",
         "matrix_get_unread",
         "matrix_download_media",
+        "matrix_list_scheduled_messages",
     ):
         server.tool(getattr(tools, name), annotations={"readOnlyHint": True})
 
@@ -520,8 +611,10 @@ def register_conversation_tools(server: FastMCP, tools: ConversationTools) -> No
         "matrix_unban_user",
         "matrix_leave_room",
         "matrix_set_power_level",
+        "matrix_cancel_scheduled_message",
     }
     nondestructive = (
+        "matrix_schedule_message",
         "matrix_reply",
         "matrix_react",
         "matrix_join_room",
@@ -551,6 +644,7 @@ def register_conversation_tools(server: FastMCP, tools: ConversationTools) -> No
         "matrix_kick_user",
         "matrix_ban_user",
         "matrix_set_power_level",
+        "matrix_cancel_scheduled_message",
     ):
         server.tool(
             getattr(tools, name),

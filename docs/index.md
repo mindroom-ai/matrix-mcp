@@ -20,7 +20,7 @@ Claude Code, Codex, and any other MCP client can catch up on your rooms, search,
 </p>
 
 [:lucide-rocket: Get started](getting-started.md){ .md-button .md-button--primary }
-[:lucide-wrench: Browse the 43 tools](usage.md){ .md-button }
+[:lucide-wrench: Browse the 46 tools](usage.md){ .md-button }
 [:fontawesome-brands-github: GitHub](https://github.com/mindroom-ai/matrix-mcp){ .md-button }
 
 </div>
@@ -64,11 +64,11 @@ The server talks to your MCP client over stdio and opens no local port.
 
     `matrix_create_dm` · `matrix_send_message` with `file_path`
 
--   "Download the screenshot Alice posted and tell me what's broken."
+-   "Look at the screenshot Alice posted and tell me what's broken."
 
     ---
 
-    `matrix_read_room_recent` · `matrix_download_media`
+    `matrix_read_room_recent`
 
 -   "Find where we picked the release date and show me the discussion around it."
 
@@ -88,7 +88,7 @@ As far as we know, Matrix MCP is the only Matrix MCP server that runs both as a 
 
     ---
 
-    43 tools cover search, threads, history, unread catch-up, reactions, read receipts, replies, edits, direct chats, spaces, pins, moderation, profiles, and media.
+    46 tools cover search, threads, history, unread catch-up, reactions, read receipts, replies, edits, scheduled messages, direct chats, spaces, pins, moderation, profiles, and media.
 
     [:lucide-arrow-right: Tool reference](usage.md)
 
@@ -166,6 +166,7 @@ Running it locally lets a coding agent read Matrix context, reply in threads, an
 | [Session and rooms](usage.md#session-and-rooms) | `matrix_whoami`, `matrix_list_rooms`, `matrix_get_room_info`, `matrix_set_room_name`, `matrix_set_room_topic`, `matrix_set_room_avatar`, `matrix_get_space_hierarchy` |
 | [Reading](usage.md#reading) | `matrix_read_room_recent`, `matrix_read_thread`, `matrix_list_threads`, `matrix_read_history`, `matrix_get_event_context`, `matrix_search_messages`, `matrix_get_reactions`, `matrix_get_read_receipts` |
 | [Writing](usage.md#writing) | `matrix_send_message`, `matrix_reply`, `matrix_react`, `matrix_edit_message`, `matrix_redact_event`, `matrix_pin_message`, `matrix_unpin_message` |
+| [Scheduled messages](usage.md#scheduled-messages) | `matrix_schedule_message`, `matrix_list_scheduled_messages`, `matrix_cancel_scheduled_message` |
 | [Membership](usage.md#membership) | `matrix_list_room_members`, `matrix_search_users`, `matrix_invite_user`, `matrix_list_invitations`, `matrix_join_room`, `matrix_leave_room`, `matrix_create_room`, `matrix_create_dm` |
 | [Moderation](usage.md#moderation) | `matrix_get_power_levels`, `matrix_set_power_level`, `matrix_kick_user`, `matrix_ban_user`, `matrix_unban_user` |
 | [Profile](usage.md#profiles) | `matrix_get_profile`, `matrix_set_display_name`, `matrix_set_avatar` |

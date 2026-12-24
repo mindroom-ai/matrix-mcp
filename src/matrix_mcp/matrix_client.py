@@ -46,13 +46,17 @@ from matrix_mcp.matrix_events import (
 )
 from matrix_mcp.matrix_formatting import build_text_message_content
 from matrix_mcp.matrix_http import MatrixHTTP
-from matrix_mcp.matrix_media import MatrixMedia
+from matrix_mcp.matrix_images import load_images
+from matrix_mcp.matrix_media import MatrixMedia, media_message_content
 from matrix_mcp.matrix_moderation import MatrixModeration
 from matrix_mcp.matrix_rooms import MatrixRooms
+from matrix_mcp.matrix_schedule import MatrixSchedule
 from matrix_mcp.tls import default_ssl_context
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
+    from collections.abc import Awaitable, Sequence
+
+    from mcp.types import ContentBlock
 
 # Thread and recent reads keep undecryptable messages so agents know they exist.
 _THREAD_MESSAGE_TYPES = frozenset({"m.room.message", "m.room.encrypted"})
@@ -186,7 +190,7 @@ class MatrixDriver(Protocol):
         mentions: list[str] | None = None,
     ) -> str: ...
 
-    async def send_file(
+    async def send_file(  # noqa: PLR0913 - Matrix attachment metadata.
         self,
         room_id: str,
         file_path: str,
@@ -194,6 +198,7 @@ class MatrixDriver(Protocol):
         thread_id: str | None = None,
         filename: str | None = None,
         content_type: str | None = None,
+        caption: str | None = None,
     ) -> str: ...
 
 
@@ -211,6 +216,7 @@ class NioMatrixDriver:
         self.rooms = MatrixRooms(self.http, crypto=self.crypto)
         self.media = MatrixMedia(self.http)
         self.moderation = MatrixModeration(self.http)
+        self.schedule = MatrixSchedule(self.http, self.events)
         self._client = AsyncClient(
             config.normalized_homeserver,
             config.user_id,
@@ -563,7 +569,7 @@ class NioMatrixDriver:
         content = build_text_message_content(body, mentions=mentions, relates_to=relates_to)
         return await self.events.send(room_id, "m.room.message", content)
 
-    async def send_file(
+    async def send_file(  # noqa: PLR0913 - Matrix attachment metadata.
         self,
         room_id: str,
         file_path: str,
@@ -571,6 +577,7 @@ class NioMatrixDriver:
         thread_id: str | None = None,
         filename: str | None = None,
         content_type: str | None = None,
+        caption: str | None = None,
     ) -> str:
         path = await AsyncPath(file_path).expanduser()
         display_name = filename or path.name
@@ -591,11 +598,12 @@ class NioMatrixDriver:
             encrypt=encrypted,
         )
         if isinstance(upload_response, UploadResponse):
-            content = _file_message_content(
-                content_uri=upload_response.content_uri,
-                filename=display_name,
+            content = media_message_content(
+                upload_response.content_uri,
+                display_name,
                 content_type=resolved_content_type,
                 size=size,
+                caption=caption,
                 thread_id=thread_id,
                 encryption=encryption,
             )
@@ -645,6 +653,10 @@ class MatrixAPIClient:
     @property
     def moderation(self) -> MatrixModeration:
         return cast("MatrixModeration", self._grouped_driver_property("moderation"))
+
+    @property
+    def schedule(self) -> MatrixSchedule:
+        return cast("MatrixSchedule", self._grouped_driver_property("schedule"))
 
     async def whoami(self) -> dict[str, str | None]:
         return await self._driver.whoami()
@@ -729,6 +741,16 @@ class MatrixAPIClient:
         events = await self._driver.read_thread(resolved_room_id, resolved_thread_id, limit=limit)
         return [self._with_event_refs(event, thread_root_id=resolved_thread_id) for event in events]
 
+    async def read_images(
+        self, room_id: str | int, events: Sequence[MatrixEvent], limit: int
+    ) -> list[ContentBlock]:
+        """Load the first `limit` images among events already read from a room."""
+        if limit == 0 or not any(event.media for event in events):
+            return []
+        return await load_images(
+            self.events, self.media, self._resolve_room(room_id), events, limit
+        )
+
     async def send_message(
         self,
         room_id: str | int,
@@ -744,7 +766,7 @@ class MatrixAPIClient:
             mentions=mentions,
         )
 
-    async def send_file(
+    async def send_file(  # noqa: PLR0913 - Matrix attachment metadata.
         self,
         room_id: str | int,
         file_path: str,
@@ -752,6 +774,7 @@ class MatrixAPIClient:
         thread_id: str | int | None = None,
         filename: str | None = None,
         content_type: str | None = None,
+        caption: str | None = None,
     ) -> str:
         return await self._driver.send_file(
             self._resolve_room(room_id),
@@ -759,6 +782,7 @@ class MatrixAPIClient:
             thread_id=self._resolve_optional_event(thread_id),
             filename=filename,
             content_type=content_type,
+            caption=caption,
         )
 
     def _with_room_ref[RoomT: MatrixRoom](self, room: RoomT) -> RoomT:
@@ -879,34 +903,3 @@ def _is_sealed_reaction(event: TimelineEvent) -> bool:
 
 def _event_sort_key(event: MatrixEvent) -> tuple[int, str]:
     return (event.timestamp_ms if event.timestamp_ms is not None else -1, event.event_id)
-
-
-def _file_message_content(  # noqa: PLR0913 - Matrix attachment metadata.
-    *,
-    content_uri: str,
-    filename: str,
-    content_type: str,
-    size: int,
-    thread_id: str | None,
-    encryption: dict[str, Any] | None = None,
-) -> dict[str, object]:
-    content: dict[str, object] = {
-        "body": filename,
-        "filename": filename,
-        "info": {
-            "mimetype": content_type,
-            "size": size,
-        },
-        "msgtype": "m.file",
-    }
-    if encryption is None:
-        content["url"] = content_uri
-    else:
-        content["file"] = {"url": content_uri, **encryption}
-    if thread_id:
-        content["m.relates_to"] = {
-            "event_id": thread_id,
-            "is_falling_back": False,
-            "rel_type": "m.thread",
-        }
-    return content

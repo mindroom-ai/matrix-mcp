@@ -9,6 +9,8 @@ from matrix_mcp.matrix_client import MatrixEvent, MatrixRoom
 from matrix_mcp.mcp_server import MatrixMCPTools, create_mcp_server
 
 if TYPE_CHECKING:
+    from mcp.types import ContentBlock
+
     from matrix_mcp.mcp_server import MatrixMCPClient
 
 
@@ -16,6 +18,7 @@ class FakeMatrixClient:
     def __init__(self) -> None:
         self.sent: list[tuple[str | int, str, str | int | None, list[str] | None]] = []
         self.files: list[tuple[str | int, str, str | int | None, str | None, str | None]] = []
+        self.captions: list[str | None] = []
 
     async def whoami(self) -> dict[str, str | None]:
         return {"user_id": "@alice:example.com", "device_id": "CLAUDECODE"}
@@ -59,6 +62,9 @@ class FakeMatrixClient:
             ),
         ]
 
+    async def read_images(self, *_args: object) -> list[ContentBlock]:
+        return []
+
     async def send_message(
         self,
         room_id: str | int,
@@ -70,7 +76,7 @@ class FakeMatrixClient:
         self.sent.append((room_id, body, thread_id, mentions))
         return "$sent"
 
-    async def send_file(
+    async def send_file(  # noqa: PLR0913 - Matrix attachment metadata.
         self,
         room_id: str | int,
         file_path: str,
@@ -78,8 +84,10 @@ class FakeMatrixClient:
         thread_id: str | int | None = None,
         filename: str | None = None,
         content_type: str | None = None,
+        caption: str | None = None,
     ) -> str:
         self.files.append((room_id, file_path, thread_id, filename, content_type))
+        self.captions.append(caption)
         return "$file"
 
 
@@ -207,7 +215,9 @@ async def test_file_tools_send_room_and_thread_attachments() -> None:
         file_path=thread_report_path,
         filename="thread-report.txt",
         content_type="text/plain",
+        body="The **final** numbers",
     ) == {"event_id": "$file"}
+    assert matrix.captions == [None, "The **final** numbers"]
     assert matrix.files == [
         ("!mind:example.com", report_path, None, "report.txt", "text/plain"),
         ("!mind:example.com", thread_report_path, "$root", "thread-report.txt", "text/plain"),
