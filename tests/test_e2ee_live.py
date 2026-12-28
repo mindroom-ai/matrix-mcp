@@ -20,6 +20,7 @@ import pytest
 from anyio import Path as AsyncPath
 from nio import AsyncClient, AsyncClientConfig, DownloadResponse, SyncResponse, UploadResponse
 from nio.crypto.attachments import decrypt_attachment
+from nio.store import SqliteStore
 
 from matrix_mcp.config import MatrixMCPConfig
 from matrix_mcp.e2ee import MatrixE2EE
@@ -63,7 +64,12 @@ async def other_client(account: dict[str, str], store: Path) -> AsyncClient:
         account["user_id"],
         device_id=account["device_id"],
         store_path=str(store),
-        config=AsyncClientConfig(encryption_enabled=True, store_sync_tokens=True),
+        config=AsyncClientConfig(
+            encryption_enabled=True,
+            store_sync_tokens=True,
+            store=SqliteStore,
+            store_name="store.db",
+        ),
     )
     client.restore_login(account["user_id"], account["device_id"], account["access_token"])
     await client.keys_upload()

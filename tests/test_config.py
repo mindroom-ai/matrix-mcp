@@ -109,6 +109,7 @@ def test_default_config_loads_existing_home_dot_config_fallback(
         encoding="utf-8",
     )
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
 
     def fake_user_config_dir(_appname: str, *, appauthor: bool) -> str:

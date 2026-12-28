@@ -13,8 +13,10 @@ import hashlib
 import logging
 import os
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Protocol
 
 from aiohttp import ClientError
@@ -32,6 +34,7 @@ from nio import (
 )
 from nio.exceptions import EncryptionError
 from nio.rooms import MatrixRoom
+from nio.store import SqliteStore
 from peewee import PeeweeException
 
 from matrix_mcp.config import legacy_default_config_path
@@ -54,7 +57,6 @@ from matrix_mcp.tls import default_ssl_context
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
-    from pathlib import Path
 
     from nio.crypto import Olm
 
@@ -92,6 +94,7 @@ _MAX_CATCH_UP_SYNCS = 10
 _LOCK_TIMEOUT_SECONDS = 60.0
 _REQUEST_TIMEOUT_SECONDS = 30.0
 _MAX_RETRIES = 3
+_STORE_DATABASE_NAME = "store.db"
 _DEDICATED_DEVICE_HINT = (
     "log in with `matrix-mcp auth sso` or `matrix-mcp auth password` to create a dedicated device"
 )
@@ -354,6 +357,7 @@ class MatrixE2EE:
         client: AsyncClient | None = None
         try:
             _private_directory(path)
+            _migrate_legacy_store(path, self._user_id, self._device_id)
             client = self._new_client(path)
             if disable_nio_verification:
                 _disable_nio_verification(client)
@@ -432,6 +436,8 @@ class MatrixE2EE:
             store_path=str(path),
             config=AsyncClientConfig(
                 encryption_enabled=True,
+                store=SqliteStore,
+                store_name=_STORE_DATABASE_NAME,
                 # Our sync loops save the token themselves, after processing each batch.
                 store_sync_tokens=False,
                 custom_headers=headers or None,
@@ -535,6 +541,52 @@ def _private_directory(path: Path) -> None:
     path.mkdir(mode=0o700, exist_ok=True)
     if os.name != "nt":
         path.chmod(0o700)
+
+
+def _migrate_legacy_store(path: Path, user_id: str, device_id: str) -> None:
+    """Move the old DefaultStore database while holding the store lock."""
+    target = path / _STORE_DATABASE_NAME
+    if target.exists():
+        return
+
+    stem = f"{user_id}_{device_id}"
+    legacy = path / f"{stem}.db"
+    try:
+        if not legacy.is_file():
+            return
+    except OSError:
+        # Some filesystems reject the colon in legacy filenames.
+        return
+
+    with NamedTemporaryFile(dir=path, prefix="store-", suffix=".migrating", delete=False) as file:
+        temporary = Path(file.name)
+    try:
+        # Backup includes committed WAL frames and works even when the old path is an
+        # NTFS alternate data stream that cannot be renamed with os.replace().
+        with (
+            closing(sqlite3.connect(str(legacy))) as source,
+            closing(sqlite3.connect(temporary)) as destination,
+        ):
+            source.backup(destination)
+        if os.name != "nt":
+            temporary.chmod(0o600)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+    # Device trust lives in SQLite now; ignored devices are recorded again on the next send.
+    suffixes = (
+        ".db",
+        ".db-wal",
+        ".db-shm",
+        ".db-journal",
+        ".trusted_devices",
+        ".blacklisted_devices",
+        ".ignored_devices",
+    )
+    for suffix in suffixes:
+        with suppress(OSError):
+            (path / f"{stem}{suffix}").unlink()
 
 
 async def _release(client: AsyncClient | None, file_lock: AsyncFileLock) -> None:

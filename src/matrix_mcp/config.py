@@ -103,7 +103,7 @@ class MatrixMCPConfig(AuthConfig):
         fd = os.open(resolved_path, flags, 0o600)
         try:
             # Tighten the opened descriptor to owner-only on POSIX before truncating or writing.
-            if sys.platform != "win32":
+            if os.name != "nt":
                 os.fchmod(fd, 0o600)
             handle = os.fdopen(fd, "w", encoding="utf-8")
         except BaseException:
