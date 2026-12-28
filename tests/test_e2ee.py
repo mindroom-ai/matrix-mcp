@@ -129,7 +129,7 @@ class CryptoEndpoint:
         self.batch += 1
         token = f"batch-{self.batch}"
         since = request.query.get("since", "")
-        long_poll = "timeout" in request.query
+        long_poll = int(request.query.get("timeout", "0")) > 1
         queue = self.long_poll_batches if long_poll else self.to_device_batches
         if since in self.replay_batches:
             events = self.replay_batches[since]
@@ -297,19 +297,21 @@ async def test_catch_up_drains_to_device_and_resumes_from_stored_token(
     endpoint.to_device_batches = [[{"type": "m.dummy", "sender": USER, "content": {}}]]
 
     await MatrixE2EE(config, store_path=tmp_path).setup()
-    first_syncs = endpoint.syncs()
+    initial, in_session = endpoint.syncs()
     await MatrixE2EE(config, store_path=tmp_path).setup()
+    [reopened] = endpoint.syncs()[2:]
 
-    assert len(first_syncs) == 2
-    assert "since" not in first_syncs[0]["query"]
-    assert first_syncs[1]["query"]["since"] == "batch-1"
-    assert endpoint.syncs()[2]["query"]["since"] == "batch-2"
-    assert json.loads(first_syncs[0]["query"]["filter"])["room"] == {"rooms": []}
+    assert "since" not in initial["query"]
+    assert "timeout" not in initial["query"]
+    assert initial["query"]["full_state"] == "true"
+    for sync, since in ((in_session, "batch-1"), (reopened, "batch-2")):
+        assert sync["query"]["since"] == since
+        assert sync["query"]["timeout"] == "1"
+        assert sync["query"]["full_state"] == "false"
+    assert json.loads(initial["query"]["filter"])["room"] == {"rooms": []}
     # A repeated identical sync could be answered from Synapse's cache, hiding new room keys.
     filters = {sync["query"]["filter"] for sync in endpoint.syncs()}
     assert len(filters) == len(endpoint.syncs())
-    # Homeservers answer full_state syncs without a minimum long-poll.
-    assert all(sync["query"]["full_state"] == "true" for sync in endpoint.syncs())
 
 
 async def test_encrypts_for_a_room_the_catch_up_sync_listed_without_state(
@@ -1381,6 +1383,8 @@ async def test_emoji_verification_with_another_device_gets_this_device_signed(
     homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path
 ) -> None:
     config, endpoint = homeserver
+    store = tmp_path / "store"
+    await MatrixE2EE(config, store_path=store).setup()
     endpoint.other_device = ScriptedElement(endpoint)
     empty_long_poll = endpoint.idle_poll_started = asyncio.Event()
     shown: list[list[tuple[str, str]]] = []
@@ -1389,7 +1393,7 @@ async def test_emoji_verification_with_another_device_gets_this_device_signed(
     def notify(message: str) -> None:
         if not notices:
             assert endpoint.device_keys is not None
-            assert not endpoint.syncs()
+            assert len(endpoint.syncs()) == 1  # Setup only; verification hasn't synced yet.
         notices.append(message)
 
     async def confirm(verification: SasVerification) -> bool:
@@ -1399,7 +1403,7 @@ async def test_emoji_verification_with_another_device_gets_this_device_signed(
         assert verification.their_mac_verified
         return True
 
-    result = await MatrixE2EE(config, store_path=tmp_path / "store").verify_with_device(
+    result = await MatrixE2EE(config, store_path=store).verify_with_device(
         confirm, notify, max_wait=5
     )
 
@@ -1414,7 +1418,15 @@ async def test_emoji_verification_with_another_device_gets_this_device_signed(
         "m.key.verification.mac",
         "m.key.verification.done",
     ]
-    idle_poll, done_poll = endpoint.syncs()[-2:]
+    _, catch_up, *long_polls = endpoint.syncs()
+    assert catch_up["query"]["since"] == "batch-1"
+    assert catch_up["query"]["timeout"] == "1"
+    assert catch_up["query"]["full_state"] == "false"
+    assert long_polls[0]["query"]["since"] == "batch-2"
+    for poll in long_polls:
+        assert poll["query"]["timeout"] == "10000"
+        assert poll["query"]["full_state"] == "false"
+    idle_poll, done_poll = long_polls[-2:]
     assert idle_poll["query"]["since"] == done_poll["query"]["since"]
 
 

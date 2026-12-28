@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from nio.crypto import Olm
 
 _LOGGER = logging.getLogger(__name__)
+_CATCH_UP_POLL_MILLISECONDS = 1
 
 # Only to-device messages (room keys) and key counts are needed from /sync.
 _CATCH_UP_FILTER: dict[str, Any] = {
@@ -28,13 +29,19 @@ class E2EEUnavailableError(RuntimeError):
 
 
 async def sync_to_device(
-    client: AsyncClient, since: str | None, *, poll_milliseconds: int, full_state: bool
+    client: AsyncClient, since: str | None, *, poll_milliseconds: int = 0
 ) -> object:
+    # nio drops timeout=0, so use full_state to bypass the homeserver's minimum
+    # poll on initial catch-up. On incremental syncs, full_state makes Synapse
+    # scan all joined rooms despite the room filter, so use a 1 ms poll instead.
+    catch_up = poll_milliseconds == 0
+    if catch_up and since:
+        poll_milliseconds = _CATCH_UP_POLL_MILLISECONDS
     response: object = await client.sync(
         timeout=poll_milliseconds,
         since=since,
         sync_filter=uncached_sync_filter(_CATCH_UP_FILTER),
-        full_state=full_state,
+        full_state=catch_up and not since,
         set_presence="offline",
     )
     return response

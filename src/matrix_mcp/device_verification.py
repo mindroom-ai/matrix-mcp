@@ -526,7 +526,6 @@ async def _verification_sync(
         client,
         since,
         poll_milliseconds=0 if catching_up else _VERIFICATION_POLL_MILLISECONDS,
-        full_state=catching_up,
     )
     if confirm_task is None:
         response = await sync

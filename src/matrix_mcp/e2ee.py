@@ -468,11 +468,8 @@ async def _catch_up(client: AsyncClient) -> None:
     since = store.load_sync_token()
     olm = require_olm(client)
     for _ in range(_MAX_CATCH_UP_SYNCS):
-        # nio drops timeout=0 from the request, so the homeserver applies its default
-        # long-poll; full_state requests are answered at once. The filter excludes all
-        # rooms, so full state adds nothing to the response.
         async with asyncio.timeout(_REQUEST_TIMEOUT_SECONDS):
-            response = await sync_to_device(client, since, poll_milliseconds=0, full_state=True)
+            response = await sync_to_device(client, since)
         if not isinstance(response, SyncResponse):
             msg = "Matrix sync for end-to-end encryption keys failed"
             raise E2EEUnavailableError(msg)
