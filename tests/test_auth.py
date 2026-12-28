@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -168,8 +169,12 @@ def test_parse_http_header_commands_rejects_invalid_values() -> None:
         parse_http_header_commands(["not-a-header"])
 
 
+def python_command(script: str) -> str:
+    return shlex.join([sys.executable, "-c", script])
+
+
 def test_resolve_http_headers_runs_header_commands() -> None:
-    command = f"{sys.executable} -c 'print(\"dynamic\")'"
+    command = python_command('print("dynamic")')
     headers = resolve_http_headers(
         {"X-Static": "static"},
         {"X-Dynamic": command},
@@ -184,8 +189,8 @@ def test_resolve_http_headers_runs_header_commands() -> None:
         ("'", "Invalid command"),
         ("", "is empty"),
         ("/definitely/missing/matrix-mcp-header-token", "Failed to run"),
-        (f"{sys.executable} -c 'import sys; print(\"bad\", file=sys.stderr); sys.exit(2)'", "bad"),
-        (f"{sys.executable} -c ''", "produced no output"),
+        (python_command('import sys; print("bad", file=sys.stderr); sys.exit(2)'), "bad"),
+        (python_command(""), "produced no output"),
     ],
 )
 def test_resolve_http_headers_reports_header_command_failures(
@@ -269,7 +274,7 @@ async def test_login_with_password_uses_matrix_client(
 @pytest.mark.asyncio
 async def test_login_with_token_fetches_user_id_when_login_response_omits_it() -> None:
     requests: list[tuple[str, str]] = []
-    header_command = f"{sys.executable} -c 'print(\"command-secret\")'"
+    header_command = python_command('print("command-secret")')
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append((request.method, request.url.path))

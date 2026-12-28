@@ -145,16 +145,21 @@ async def test_discovery_and_redirect_registration(browser: OAuthBrowser) -> Non
 async def test_anonymous_auth_requests_do_not_write_state(
     settings: HostedSettings, matrix: tuple[FakeMatrix, str], *, static: bool, method: str
 ) -> None:
+    def state_snapshot() -> dict[Path, bytes | None]:
+        # Windows disallows reading the held lock; still track its presence.
+        lock_file = settings.state_directory / "server.lock"
+        return {
+            path: None if path == lock_file else path.read_bytes()
+            for path in settings.state_directory.rglob("*")
+            if path.is_file()
+        }
+
     configured = settings.model_copy(
         update={"static_clients": {"desktop-client": [CALLBACK]} if static else {}}
     )
     async with browser_session(configured, matrix[0]) as browser:
         client_id = "desktop-client" if static else await browser.register()
-        before = {
-            path: path.read_bytes()
-            for path in settings.state_directory.rglob("*")
-            if path.is_file()
-        }
+        before = state_snapshot()
         if static:
             response = await browser.client.post("/register", json={"redirect_uris": [CALLBACK]})
             assert response.status_code == 404
@@ -213,12 +218,7 @@ async def test_anonymous_auth_requests_do_not_write_state(
         ]:
             result = await browser.client.request(request_method, path, data=data)
             assert result.status_code == expected, (path, result.text)
-        after = {
-            path: path.read_bytes()
-            for path in settings.state_directory.rglob("*")
-            if path.is_file()
-        }
-        assert after == before
+        assert state_snapshot() == before
 
 
 async def test_pending_authorizations_evict_oldest_and_allow_login(browser: OAuthBrowser) -> None:

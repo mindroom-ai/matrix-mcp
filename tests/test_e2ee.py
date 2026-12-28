@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import json
 import logging
+import os
 import stat
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -17,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from nio import AsyncClient, AsyncClientConfig
 from nio.crypto import Olm
 from nio.crypto.key_export import decrypt_and_read, encrypt_and_save
+from nio.store import DefaultStore, Ed25519Key, SqliteMemoryStore, SqliteStore
 from peewee import OperationalError
 from typer.testing import CliRunner
 
@@ -27,6 +31,7 @@ from matrix_mcp.e2ee import (
     MISSING_ROOM_KEY,
     E2EEUnavailableError,
     MatrixE2EE,
+    _migrate_legacy_store,
     e2ee_lock_path,
     e2ee_store_path,
     undelivered_devices,
@@ -44,7 +49,6 @@ from tests.secret_storage_helpers import (
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
-    from pathlib import Path
 
 USER = "@alice:example.com"
 DEVICE = "ALICEDEVICE"
@@ -63,6 +67,7 @@ class CryptoEndpoint:
     batch: int = 0
     whoami_device: str = DEVICE
     other_devices: dict[str, dict[str, Any]] = field(default_factory=dict)
+    claimed_keys: dict[str, Any] = field(default_factory=dict)
     # Synapse lists joined rooms in the key-only catch-up sync, without their state.
     sync_lists_room: bool = False
     invited: list[str] = field(default_factory=list)
@@ -122,7 +127,7 @@ class CryptoEndpoint:
         if path.endswith("/state/m.room.history_visibility") and self.history_visibility:
             return web.json_response({"history_visibility": self.history_visibility})
         if path == "/_matrix/client/v3/keys/claim":
-            return web.json_response({"one_time_keys": {}, "failures": {}})
+            return web.json_response({"one_time_keys": self.claimed_keys, "failures": {}})
         return self.cross_signing(path, body)
 
     async def sync(self, request: web.Request) -> web.Response:
@@ -286,8 +291,208 @@ async def test_setup_uploads_keys_into_a_private_store(
     assert status.device_id == DEVICE
     assert status.fingerprint == endpoint.device_keys["keys"][f"ed25519:{DEVICE}"]
     assert status.store_path == store
-    assert stat.S_IMODE(store.stat().st_mode) == 0o700
+    if os.name != "nt":
+        assert stat.S_IMODE(store.stat().st_mode) == 0o700
     assert endpoint.one_time_keys > 0
+
+
+async def test_encrypting_for_unverified_device_persists_trust_only_in_sqlite(
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path
+) -> None:
+    config, endpoint = homeserver
+    other_id = "OTHER"
+    other_store = SqliteMemoryStore(USER, other_id)
+    try:
+        keys = Olm(USER, other_id, other_store).share_keys()
+    finally:
+        other_store.database.close()
+    endpoint.other_devices[other_id] = keys["device_keys"]
+    endpoint.claimed_keys = {USER: {other_id: keys["one_time_keys"]}}
+
+    crypto = MatrixE2EE(config, store_path=tmp_path)
+    try:
+        event_type, _ = await crypto.encrypt(ROOM, "m.room.message", {"body": "hello"})
+    finally:
+        await crypto.aclose()
+
+    assert event_type == "m.room.encrypted"
+    assert [kind for kind, _ in endpoint.sent_to_device] == ["m.room.encrypted"]
+    names = {path.name async for path in AsyncPath(tmp_path).iterdir()}
+    assert "store.db" in names
+    trust_suffixes = (".ignored_devices", ".trusted_devices", ".blacklisted_devices")
+    assert not any(":" in name or name.endswith(trust_suffixes) for name in names)
+    persisted = SqliteStore(USER, DEVICE, str(tmp_path), database_name="store.db")
+    try:
+        assert persisted.load_device_keys()[USER][other_id].ignored
+    finally:
+        persisted.database.close()
+
+
+async def test_migrates_legacy_store_and_keeps_device_and_room_keys(
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path
+) -> None:
+    config, endpoint = homeserver
+    old_db = tmp_path / f"{USER}_{DEVICE}.db"
+    legacy = DefaultStore(
+        USER, DEVICE, str(tmp_path), AsyncClientConfig().pickle_key, database_name=old_db.name
+    )
+    ignored = tmp_path / f"{USER}_{DEVICE}.ignored_devices"
+    content = {"msgtype": "m.text", "body": "before migration"}
+    try:
+        olm = Olm(USER, DEVICE, legacy)
+        keys = olm.account.identity_keys
+        endpoint.device_keys = olm.share_keys()["device_keys"]
+        olm.account.shared = True
+        olm.save_account()
+        legacy.save_sync_token("legacy-token")
+        olm.create_outbound_group_session(ROOM)
+        olm.outbound_group_sessions[ROOM].shared = True
+        encrypted = olm.group_encrypt(ROOM, {"type": "m.room.message", "content": content})
+        # Write the legacy format directly: DefaultStore's atomic sidecar writer fails on NTFS.
+        ignored.write_text(Ed25519Key(USER, DEVICE, keys["ed25519"]).to_line(), encoding="utf-8")
+    finally:
+        legacy.database.close()
+
+    status = await MatrixE2EE(config, store_path=tmp_path).setup()
+
+    assert status.fingerprint == keys["ed25519"]
+    assert endpoint.syncs()[0]["query"]["since"] == "legacy-token"
+    assert len(uploads(endpoint)) == 1
+    assert "device_keys" not in uploads(endpoint)[0]["body"]
+    database = tmp_path / "store.db"
+    assert database.is_file()
+    if os.name != "nt":
+        assert stat.S_IMODE(database.stat().st_mode) == 0o600
+    for old_file in (old_db, ignored):
+        with pytest.raises(FileNotFoundError):
+            old_file.read_bytes()
+
+    crypto = MatrixE2EE(config, store_path=tmp_path)
+    try:
+        result = await crypto.decrypt(ROOM, megolm_event("$old", encrypted))
+        event_type, new = await crypto.encrypt(ROOM, "m.room.message", content)
+    finally:
+        await crypto.aclose()
+    assert result.error is None
+    assert result.event["content"] == content
+    assert event_type == "m.room.encrypted"
+    assert new["sender_key"] == keys["curve25519"]
+
+
+async def test_existing_store_takes_precedence_over_legacy_file(
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path
+) -> None:
+    config, _endpoint = homeserver
+    first = await MatrixE2EE(config, store_path=tmp_path).setup()
+    legacy = tmp_path / f"{USER}_{DEVICE}.db"
+    legacy.write_bytes(b"not a database")
+
+    assert await MatrixE2EE(config, store_path=tmp_path).setup() == first
+    assert (tmp_path / "store.db").is_file()
+    assert legacy.read_bytes() == b"not a database"
+
+
+async def test_failed_migration_leaves_the_legacy_db_and_no_new_files(
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path
+) -> None:
+    config, endpoint = homeserver
+    legacy = tmp_path / f"{USER}_{DEVICE}.db"
+    legacy.write_bytes(b"not a database")
+    original_files = {path async for path in AsyncPath(tmp_path).iterdir()}
+
+    with pytest.raises(E2EEUnavailableError, match="DatabaseError"):
+        await MatrixE2EE(config, store_path=tmp_path).setup()
+
+    assert {path async for path in AsyncPath(tmp_path).iterdir()} == original_files
+    assert legacy.read_bytes() == b"not a database"
+    assert not endpoint.requests
+
+
+def test_migration_skips_an_absolute_legacy_filename(tmp_path: Path) -> None:
+    user_id = str(tmp_path / "outside")
+    outside = tmp_path / f"outside_{DEVICE}.db"
+    store = SqliteStore(
+        user_id, DEVICE, str(tmp_path), AsyncClientConfig().pickle_key, database_name=outside.name
+    )
+    try:
+        Olm(user_id, DEVICE, store)
+    finally:
+        store.database.close()
+    original = outside.read_bytes()
+    path = tmp_path / "store"
+    path.mkdir()
+
+    _migrate_legacy_store(path, user_id, DEVICE)
+
+    assert outside.read_bytes() == original
+    assert not list(path.iterdir())
+
+
+async def test_migration_rejects_a_database_for_another_device(
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path
+) -> None:
+    config, endpoint = homeserver
+    legacy = tmp_path / f"{USER}_{DEVICE}.db"
+    ignored = tmp_path / f"{USER}_{DEVICE}.ignored_devices"
+    store = DefaultStore(
+        USER, "OTHER", str(tmp_path), AsyncClientConfig().pickle_key, database_name=legacy.name
+    )
+    try:
+        olm = Olm(USER, "OTHER", store)
+        sidecar = Ed25519Key(USER, "OTHER", olm.account.identity_keys["ed25519"]).to_line()
+        ignored.write_text(sidecar, encoding="utf-8")
+    finally:
+        store.database.close()
+    original = legacy.read_bytes()
+    original_files = {path async for path in AsyncPath(tmp_path).iterdir()}
+
+    with pytest.raises(E2EEUnavailableError, match="no account for the configured device"):
+        await MatrixE2EE(config, store_path=tmp_path).setup()
+
+    assert legacy.read_bytes() == original
+    assert ignored.read_text(encoding="utf-8") == sidecar
+    assert {path async for path in AsyncPath(tmp_path).iterdir()} == original_files
+    assert not endpoint.requests
+
+
+@pytest.mark.parametrize("probe_errno", [errno.EACCES, errno.EIO])
+async def test_migration_can_retry_after_a_legacy_probe_error(
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_errno: int,
+) -> None:
+    config, endpoint = homeserver
+    legacy = tmp_path / f"{USER}_{DEVICE}.db"
+    store = DefaultStore(
+        USER, DEVICE, str(tmp_path), AsyncClientConfig().pickle_key, database_name=legacy.name
+    )
+    try:
+        olm = Olm(USER, DEVICE, store)
+        fingerprint = olm.account.identity_keys["ed25519"]
+        endpoint.device_keys = olm.share_keys()["device_keys"]
+    finally:
+        store.database.close()
+
+    stat_path = Path.stat
+
+    def deny_legacy_probe(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if path == legacy:
+            msg = "legacy store probe failed"
+            raise OSError(probe_errno, msg)
+        return stat_path(path, follow_symlinks=follow_symlinks)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", deny_legacy_probe)
+        with pytest.raises(E2EEUnavailableError, match="legacy store probe failed"):
+            await MatrixE2EE(config, store_path=tmp_path).setup()
+
+    assert not (tmp_path / "store.db").exists()
+    assert not endpoint.requests
+    assert (await MatrixE2EE(config, store_path=tmp_path).setup()).fingerprint == fingerprint
+    assert (tmp_path / "store.db").is_file()
+    with pytest.raises(FileNotFoundError):
+        legacy.read_bytes()
 
 
 async def test_catch_up_drains_to_device_and_resumes_from_stored_token(
@@ -525,16 +730,7 @@ async def test_imported_room_keys_decrypt_older_history(
     finally:
         await writer.aclose()
     export = tmp_path / "keys.txt"
-    exporter = AsyncClient(
-        config.normalized_homeserver,
-        USER,
-        device_id=DEVICE,
-        store_path=str(writer_store),
-        config=AsyncClientConfig(encryption_enabled=True),
-    )
-    exporter.restore_login(USER, DEVICE, "test-token")
-    await exporter.export_keys(str(export), "correct horse", count=1000)
-    await exporter.close()
+    await export_room_keys(config, writer_store, export)
     raw = megolm_event("$old", encrypted)
 
     # The export is imported on a different device of the same account.
@@ -546,7 +742,7 @@ async def test_imported_room_keys_decrypt_older_history(
         before = await reader.decrypt(ROOM, raw)
     finally:
         await reader.aclose()
-    await MatrixE2EE(reader_config, store_path=reader_store).import_keys(export, "correct horse")
+    await MatrixE2EE(reader_config, store_path=reader_store).import_keys(export, "pass")
     reader = MatrixE2EE(reader_config, store_path=reader_store)
     try:
         after = await reader.decrypt(ROOM, raw)
@@ -638,11 +834,15 @@ async def export_room_keys(
         USER,
         device_id=DEVICE,
         store_path=str(store),
-        config=AsyncClientConfig(encryption_enabled=True),
+        config=AsyncClientConfig(encryption_enabled=True, store=SqliteStore, store_name="store.db"),
     )
     exporter.restore_login(USER, DEVICE, "test-token")
-    await exporter.export_keys(str(export), "pass", count=1000)
-    await exporter.close()
+    assert exporter.store is not None
+    try:
+        await exporter.export_keys(str(export), "pass", count=1000)
+    finally:
+        await exporter.close()
+        exporter.store.database.close()
     if room_id is not None:
         sessions = json.loads(decrypt_and_read(str(export), "pass"))
         for session in sessions:
