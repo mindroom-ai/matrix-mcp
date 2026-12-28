@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from matrix_mcp.config import MatrixMCPConfig
 
 
+DEFAULT_TIMEOUT_SECONDS = 30.0
 _MAX_JSON_BYTES = 2 * 1024 * 1024
 _MAX_RATE_LIMIT_DELAY_SECONDS = 5.0
 RATE_LIMIT_RETRIES = 2
@@ -58,7 +59,9 @@ class MatrixHTTP:
             raise ValueError(msg)
         self.user_id = config.user_id
 
-    def client(self) -> AbstractAsyncContextManager[httpx.AsyncClient]:
+    def client(
+        self, *, timeout: float | httpx.Timeout | None = None
+    ) -> AbstractAsyncContextManager[httpx.AsyncClient]:
         try:
             headers = resolve_http_headers(
                 self._config.http_headers,
@@ -77,7 +80,7 @@ class MatrixHTTP:
         return httpx.AsyncClient(
             base_url=f"{self._homeserver}/",
             headers=headers,
-            timeout=30,
+            timeout=DEFAULT_TIMEOUT_SECONDS if timeout is None else timeout,
             follow_redirects=False,
             verify=default_ssl_context(),
         )
@@ -91,6 +94,7 @@ class MatrixHTTP:
         content: bytes | None = None,
         headers: dict[str, str] | None = None,
         params: dict[str, str | int] | None = None,
+        timeout: float | httpx.Timeout | None = None,  # noqa: ASYNC109 - HTTPX uses per-phase timeouts.
     ) -> dict[str, Any]:
         if not path.startswith("/"):
             msg = "Matrix API path must start with '/'"
@@ -104,7 +108,7 @@ class MatrixHTTP:
         request_headers = dict(headers or {})
         request_headers["Accept-Encoding"] = "identity"
         url = f"{self._homeserver}{path}"
-        async with self.client() as client:
+        async with self.client(timeout=timeout) as client:
             for attempt in range(RATE_LIMIT_RETRIES + 1):
                 try:
                     async with client.stream(
@@ -121,6 +125,9 @@ class MatrixHTTP:
                             )
                             raise MatrixHTTPError(msg, status_code=response.status_code)
                         response_content = await _read_bounded(response)
+                except httpx.TimeoutException as exc:
+                    msg = "Matrix API request timed out"
+                    raise RuntimeError(msg) from exc
                 except httpx.HTTPError as exc:
                     msg = "Matrix API request failed before receiving a response"
                     raise RuntimeError(msg) from exc

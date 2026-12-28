@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -810,7 +812,7 @@ async def test_receipts_keep_each_readers_newest_receipt(
         "account_data": {"types": []},
         "room": {
             "rooms": [ROOM],
-            "state": {"types": []},
+            "state": {"types": [], "lazy_load_members": True},
             "timeline": {"limit": 1},
             "ephemeral": {"types": ["m.receipt"]},
             "account_data": {"types": []},
@@ -1025,9 +1027,28 @@ async def test_latest_activity_maps_rooms_to_their_newest_message(
         "limit": 10,
         "types": ["m.room.message", "m.room.encrypted"],
     }
-    assert sync_filter["room"]["state"] == {"types": []}
+    assert sync_filter["room"]["state"] == {"types": [], "lazy_load_members": True}
     assert sync_filter["room"]["ephemeral"] == {"types": []}
     assert sync_filter["presence"]["types"] == []
+
+
+async def test_latest_activity_extends_only_the_sync_read_timeout(
+    matrix: tuple[MatrixRooms, RoomEndpoint], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rooms, endpoint = matrix
+    endpoint.responses[("GET", SYNC_PATH)] = ({"next_batch": "next"}, 200)
+    open_client = rooms.http.client
+
+    @asynccontextmanager
+    async def check_timeout(
+        **options: float | httpx.Timeout | None,
+    ) -> AsyncIterator[httpx.AsyncClient]:
+        async with open_client(**options) as client:
+            assert client.timeout == httpx.Timeout(30.0, read=120.0)
+            yield client
+
+    monkeypatch.setattr(rooms.http, "client", check_timeout)
+    assert await rooms.latest_activity() == {}
 
 
 async def test_snapshots_never_repeat_a_sync_request(

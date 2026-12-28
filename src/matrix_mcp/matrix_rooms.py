@@ -6,9 +6,15 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 
+import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from matrix_mcp.matrix_http import MatrixHTTPError, quote_matrix_id, uncached_sync_filter
+from matrix_mcp.matrix_http import (
+    DEFAULT_TIMEOUT_SECONDS,
+    MatrixHTTPError,
+    quote_matrix_id,
+    uncached_sync_filter,
+)
 
 if TYPE_CHECKING:
     from matrix_mcp.e2ee import RoomCrypto
@@ -19,6 +25,8 @@ _MAX_PAGE = 100
 _MAX_INVITEES = 100
 _MAX_HIERARCHY_DEPTH = 5
 _MAX_RECEIPT_EVENT_FETCHES = 20
+# Initial snapshots can be slow to build even without server-side long polling.
+_SYNC_TIMEOUT = httpx.Timeout(DEFAULT_TIMEOUT_SECONDS, read=120.0)
 _MEGOLM_ALGORITHM = "m.megolm.v1.aes-sha2"
 _ACTIVITY_TYPES = ["m.room.message", "m.room.encrypted"]
 # Some homeservers (Tuwunel) apply the type filter after taking the newest events,
@@ -389,7 +397,7 @@ class MatrixRooms:
                 "account_data": {"types": []},
                 "room": {
                     "rooms": [room_id],
-                    "state": {"types": []},
+                    "state": {"types": [], "lazy_load_members": True},
                     "timeline": {"limit": 1},
                     "ephemeral": {"types": ["m.receipt"]},
                     "account_data": {"types": []},
@@ -412,7 +420,7 @@ class MatrixRooms:
                 "presence": {"types": []},
                 "account_data": {"types": []},
                 "room": {
-                    "state": {"types": []},
+                    "state": {"types": [], "lazy_load_members": True},
                     "timeline": {"limit": _ACTIVITY_WINDOW, "types": _ACTIVITY_TYPES},
                     "ephemeral": {"types": []},
                     "account_data": {"types": []},
@@ -642,7 +650,9 @@ class MatrixRooms:
             "set_presence": "offline",
             "filter": json.dumps(uncached_sync_filter(sync_filter)),
         }
-        result = await self.http.json("GET", "/_matrix/client/v3/sync", params=params)
+        result = await self.http.json(
+            "GET", "/_matrix/client/v3/sync", params=params, timeout=_SYNC_TIMEOUT
+        )
         try:
             return _Sync.model_validate(result, strict=True)
         except ValidationError:

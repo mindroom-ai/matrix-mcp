@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -27,6 +29,7 @@ class MatrixEndpoint:
         default_factory=dict
     )
     requests: list[dict[str, Any]] = field(default_factory=list)
+    response_delay: float = 0.0
 
     def respond(
         self,
@@ -60,6 +63,8 @@ class MatrixEndpoint:
         if not queued:
             return web.json_response({"errcode": "M_NOT_FOUND", "error": "missing"}, status=404)
         data, status, headers = queued.pop(0)
+        if self.response_delay:
+            await asyncio.sleep(self.response_delay)
         if isinstance(data, bytes):
             return web.Response(body=data, status=status, headers=headers)
         if isinstance(data, str):
@@ -119,6 +124,22 @@ async def test_client_exposes_configured_homeserver_as_base_url(
 
     async with http.client() as client:
         assert str(client.base_url).endswith("/prefix/")
+        assert client.timeout == httpx.Timeout(30.0)
+
+
+async def test_json_respects_timeout_override(
+    matrix_http: tuple[MatrixHTTP, MatrixEndpoint],
+) -> None:
+    http, endpoint = matrix_http
+    path = "/_matrix/client/v3/sync"
+    endpoint.response_delay = 0.1
+    for _ in range(2):
+        endpoint.respond("GET", f"/prefix{path}", {"next_batch": "next"})
+
+    assert await http.json("GET", path, timeout=2.0) == {"next_batch": "next"}
+    with pytest.raises(RuntimeError, match=r"^Matrix API request timed out$") as caught:
+        await http.json("GET", path, timeout=httpx.Timeout(2.0, read=0.02))
+    assert isinstance(caught.value.__cause__, httpx.ReadTimeout)
 
 
 async def test_json_rejects_redirect_without_exposing_location(
