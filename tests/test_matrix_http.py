@@ -30,6 +30,7 @@ class MatrixEndpoint:
     )
     requests: list[dict[str, Any]] = field(default_factory=list)
     response_delay: float = 0.0
+    response_gate: asyncio.Event | None = None
 
     def respond(
         self,
@@ -63,7 +64,9 @@ class MatrixEndpoint:
         if not queued:
             return web.json_response({"errcode": "M_NOT_FOUND", "error": "missing"}, status=404)
         data, status, headers = queued.pop(0)
-        if self.response_delay:
+        if self.response_gate is not None:
+            await self.response_gate.wait()
+        elif self.response_delay:
             await asyncio.sleep(self.response_delay)
         if isinstance(data, bytes):
             return web.Response(body=data, status=status, headers=headers)
@@ -137,8 +140,14 @@ async def test_json_respects_timeout_override(
         endpoint.respond("GET", f"/prefix{path}", {"next_batch": "next"})
 
     assert await http.json("GET", path, timeout=2.0) == {"next_batch": "next"}
-    with pytest.raises(RuntimeError, match=r"^Matrix API request timed out$") as caught:
-        await http.json("GET", path, timeout=httpx.Timeout(2.0, read=0.02))
+    release_response = endpoint.response_gate = asyncio.Event()
+    try:
+        # Fail promptly if the request falls back to the 30-second default.
+        async with asyncio.timeout(5.0):
+            with pytest.raises(RuntimeError, match=r"^Matrix API request timed out$") as caught:
+                await http.json("GET", path, timeout=httpx.Timeout(2.0, read=0.02))
+    finally:
+        release_response.set()
     assert isinstance(caught.value.__cause__, httpx.ReadTimeout)
 
 

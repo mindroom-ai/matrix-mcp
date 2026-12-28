@@ -60,7 +60,7 @@ class MatrixHTTP:
         self.user_id = config.user_id
 
     def client(
-        self, *, timeout: float | httpx.Timeout | None = None
+        self, *, timeout: float | httpx.Timeout = DEFAULT_TIMEOUT_SECONDS
     ) -> AbstractAsyncContextManager[httpx.AsyncClient]:
         try:
             headers = resolve_http_headers(
@@ -80,7 +80,7 @@ class MatrixHTTP:
         return httpx.AsyncClient(
             base_url=f"{self._homeserver}/",
             headers=headers,
-            timeout=DEFAULT_TIMEOUT_SECONDS if timeout is None else timeout,
+            timeout=timeout,
             follow_redirects=False,
             verify=default_ssl_context(),
         )
@@ -94,7 +94,8 @@ class MatrixHTTP:
         content: bytes | None = None,
         headers: dict[str, str] | None = None,
         params: dict[str, str | int] | None = None,
-        timeout: float | httpx.Timeout | None = None,  # noqa: ASYNC109 - HTTPX uses per-phase timeouts.
+        # HTTPX manages timeouts per request phase.
+        timeout: float | httpx.Timeout = DEFAULT_TIMEOUT_SECONDS,  # noqa: ASYNC109
     ) -> dict[str, Any]:
         if not path.startswith("/"):
             msg = "Matrix API path must start with '/'"

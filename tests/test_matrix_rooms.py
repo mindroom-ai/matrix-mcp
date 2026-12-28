@@ -1038,17 +1038,19 @@ async def test_latest_activity_extends_only_the_sync_read_timeout(
     rooms, endpoint = matrix
     endpoint.responses[("GET", SYNC_PATH)] = ({"next_batch": "next"}, 200)
     open_client = rooms.http.client
+    observed: list[httpx.Timeout] = []
 
     @asynccontextmanager
     async def check_timeout(
-        **options: float | httpx.Timeout | None,
+        **options: float | httpx.Timeout,
     ) -> AsyncIterator[httpx.AsyncClient]:
         async with open_client(**options) as client:
-            assert client.timeout == httpx.Timeout(30.0, read=120.0)
+            observed.append(client.timeout)
             yield client
 
     monkeypatch.setattr(rooms.http, "client", check_timeout)
     assert await rooms.latest_activity() == {}
+    assert observed == [httpx.Timeout(30.0, read=120.0)]
 
 
 async def test_snapshots_never_repeat_a_sync_request(
