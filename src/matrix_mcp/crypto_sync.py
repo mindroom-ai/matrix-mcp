@@ -31,9 +31,10 @@ class E2EEUnavailableError(RuntimeError):
 async def sync_to_device(
     client: AsyncClient, since: str | None, *, poll_milliseconds: int = 0
 ) -> object:
-    # nio drops timeout=0, so use full_state to bypass the homeserver's minimum
-    # poll on initial catch-up. On incremental syncs, full_state makes Synapse
-    # scan all joined rooms despite the room filter, so use a 1 ms poll instead.
+    # matrix-nio drops timeout=0, so use full_state=True to skip the default
+    # long poll on initial catch-up. With since, full_state=True makes Synapse
+    # scan all joined rooms even with an empty room filter. Use full_state=False
+    # and timeout=1 instead; homeservers with a higher minimum may clamp it.
     catch_up = poll_milliseconds == 0
     if catch_up and since:
         poll_milliseconds = _CATCH_UP_POLL_MILLISECONDS

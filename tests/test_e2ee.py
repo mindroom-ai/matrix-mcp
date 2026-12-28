@@ -1383,8 +1383,6 @@ async def test_emoji_verification_with_another_device_gets_this_device_signed(
     homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path
 ) -> None:
     config, endpoint = homeserver
-    store = tmp_path / "store"
-    await MatrixE2EE(config, store_path=store).setup()
     endpoint.other_device = ScriptedElement(endpoint)
     empty_long_poll = endpoint.idle_poll_started = asyncio.Event()
     shown: list[list[tuple[str, str]]] = []
@@ -1393,7 +1391,7 @@ async def test_emoji_verification_with_another_device_gets_this_device_signed(
     def notify(message: str) -> None:
         if not notices:
             assert endpoint.device_keys is not None
-            assert len(endpoint.syncs()) == 1  # Setup only; verification hasn't synced yet.
+            assert not endpoint.syncs()
         notices.append(message)
 
     async def confirm(verification: SasVerification) -> bool:
@@ -1403,7 +1401,7 @@ async def test_emoji_verification_with_another_device_gets_this_device_signed(
         assert verification.their_mac_verified
         return True
 
-    result = await MatrixE2EE(config, store_path=store).verify_with_device(
+    result = await MatrixE2EE(config, store_path=tmp_path / "store").verify_with_device(
         confirm, notify, max_wait=5
     )
 
@@ -1418,15 +1416,11 @@ async def test_emoji_verification_with_another_device_gets_this_device_signed(
         "m.key.verification.mac",
         "m.key.verification.done",
     ]
-    _, catch_up, *long_polls = endpoint.syncs()
-    assert catch_up["query"]["since"] == "batch-1"
-    assert catch_up["query"]["timeout"] == "1"
-    assert catch_up["query"]["full_state"] == "false"
-    assert long_polls[0]["query"]["since"] == "batch-2"
-    for poll in long_polls:
-        assert poll["query"]["timeout"] == "10000"
-        assert poll["query"]["full_state"] == "false"
-    idle_poll, done_poll = long_polls[-2:]
+    initial = endpoint.syncs()[0]["query"]
+    assert "since" not in initial
+    assert "timeout" not in initial
+    assert initial["full_state"] == "true"
+    idle_poll, done_poll = endpoint.syncs()[-2:]
     assert idle_poll["query"]["since"] == done_poll["query"]["since"]
 
 
@@ -1466,6 +1460,29 @@ async def test_emoji_verification_gives_up_without_a_request(
 
 async def always_confirm(_verification: SasVerification) -> bool:
     return True
+
+
+async def test_emoji_verification_catches_up_from_a_stored_sync_token(
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path
+) -> None:
+    config, endpoint = homeserver
+    store = tmp_path / "store"
+    await MatrixE2EE(config, store_path=store).setup()
+    endpoint.other_device = ScriptedElement(endpoint)
+
+    result = await MatrixE2EE(config, store_path=store).verify_with_device(
+        always_confirm, lambda _message: None, max_wait=5
+    )
+
+    assert result.signed
+    _, catch_up, *long_polls = endpoint.syncs()
+    assert catch_up["query"]["since"] == "batch-1"
+    assert catch_up["query"]["timeout"] == "1"
+    assert catch_up["query"]["full_state"] == "false"
+    assert long_polls[0]["query"]["since"] == "batch-2"
+    for poll in long_polls:
+        assert poll["query"]["timeout"] == "10000"
+        assert poll["query"]["full_state"] == "false"
 
 
 async def test_emoji_verification_rejects_an_invalid_signature(
