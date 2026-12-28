@@ -99,6 +99,8 @@ async def accounts(tmp_path: Path) -> AsyncIterator[tuple[AsyncClient, MatrixMCP
         yield chat_app, config
     finally:
         await chat_app.close()
+        if chat_app.store is not None:
+            chat_app.store.database.close()
 
 
 @asynccontextmanager
