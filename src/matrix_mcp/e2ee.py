@@ -13,9 +13,10 @@ import hashlib
 import logging
 import os
 import sqlite3
+import stat
 from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -32,6 +33,7 @@ from nio import (
     ToDeviceEvent,
     WhoamiResponse,
 )
+from nio.crypto import OlmAccount
 from nio.exceptions import EncryptionError
 from nio.rooms import MatrixRoom
 from nio.store import SqliteStore
@@ -95,6 +97,7 @@ _LOCK_TIMEOUT_SECONDS = 60.0
 _REQUEST_TIMEOUT_SECONDS = 30.0
 _MAX_RETRIES = 3
 _STORE_DATABASE_NAME = "store.db"
+_WINDOWS_ERROR_INVALID_NAME = 123
 _DEDICATED_DEVICE_HINT = (
     "log in with `matrix-mcp auth sso` or `matrix-mcp auth password` to create a dedicated device"
 )
@@ -550,13 +553,22 @@ def _migrate_legacy_store(path: Path, user_id: str, device_id: str) -> None:
         return
 
     stem = f"{user_id}_{device_id}"
+    # Only probe a local filename, including legacy NTFS streams starting with an MXID.
+    if not stem.startswith("@") or PureWindowsPath(stem).name != stem:
+        return
     legacy = path / f"{stem}.db"
     try:
-        if not legacy.is_file():
-            return
-    except OSError:
-        # Some filesystems reject the colon in legacy filenames.
+        mode = legacy.stat(follow_symlinks=False).st_mode
+    except FileNotFoundError:
         return
+    except OSError as exc:
+        # Some filesystems reject the colon in legacy filenames.
+        if getattr(exc, "winerror", None) != _WINDOWS_ERROR_INVALID_NAME:
+            raise
+        return
+    if not stat.S_ISREG(mode):
+        msg = "The legacy encryption store is not a regular file"
+        raise E2EEUnavailableError(msg)
 
     with NamedTemporaryFile(dir=path, prefix="store-", suffix=".migrating", delete=False) as file:
         temporary = Path(file.name)
@@ -568,6 +580,19 @@ def _migrate_legacy_store(path: Path, user_id: str, device_id: str) -> None:
             closing(sqlite3.connect(temporary)) as destination,
         ):
             source.backup(destination)
+            # Check the backup itself before publishing it or deleting the original.
+            account = destination.execute(
+                "SELECT account FROM accounts WHERE user_id = ? AND device_id = ?",
+                (user_id, device_id),
+            ).fetchone()
+            if account is None:
+                msg = "The legacy encryption store has no account for the configured device"
+                raise E2EEUnavailableError(msg)
+            (pickle,) = account
+            OlmAccount.from_pickle(
+                pickle.encode() if isinstance(pickle, str) else pickle,
+                AsyncClientConfig().pickle_key,
+            )
         if os.name != "nt":
             temporary.chmod(0o600)
         temporary.replace(target)
