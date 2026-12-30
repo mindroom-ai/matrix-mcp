@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import stat
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,9 @@ from aiohttp import ClientConnectionError, web
 from aiohttp.test_utils import TestServer
 from anyio import Path as AsyncPath
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from nio import AsyncClient, AsyncClientConfig
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from nio import AsyncClient, AsyncClientConfig, KeyVerificationCancel, ToDeviceEvent
 from nio.crypto import Olm
 from nio.crypto.key_export import decrypt_and_read, encrypt_and_save
 from nio.store import DefaultStore, Ed25519Key, SqliteMemoryStore, SqliteStore
@@ -53,6 +56,15 @@ if TYPE_CHECKING:
 USER = "@alice:example.com"
 DEVICE = "ALICEDEVICE"
 ROOM = "!room:example.com"
+FILTERED_TO_DEVICE = {"type": "m.dummy", "sender": USER, "content": {}}
+
+
+def verification_cancel() -> dict[str, Any]:
+    return {
+        "type": "m.key.verification.cancel",
+        "sender": USER,
+        "content": {"transaction_id": "test-cancel", "code": "m.user", "reason": "Cancelled"},
+    }
 
 
 @dataclass
@@ -104,6 +116,9 @@ class CryptoEndpoint:
         path = request.path
         if path == "/_matrix/client/v3/account/whoami":
             return web.json_response({"user_id": USER, "device_id": self.whoami_device})
+        if path == "/_matrix/client/v3/joined_rooms":
+            assert request.headers["Authorization"] == "Bearer test-token"
+            return web.json_response({"joined_rooms": []})
         if path == "/_matrix/client/v3/keys/upload":
             assert isinstance(body, dict)
             return self.upload(body)
@@ -135,7 +150,11 @@ class CryptoEndpoint:
         token = f"batch-{self.batch}"
         since = request.query.get("since", "")
         long_poll = int(request.query.get("timeout", "0")) > 1
-        queue = self.long_poll_batches if long_poll else self.to_device_batches
+        # Pending events are returned regardless of the timeout; long polls can also
+        # wait for events that only arrive after the short catch-up requests.
+        queue = self.to_device_batches
+        if long_poll and not queue:
+            queue = self.long_poll_batches
         if since in self.replay_batches:
             events = self.replay_batches[since]
         else:
@@ -249,6 +268,56 @@ async def homeserver() -> AsyncIterator[tuple[MatrixMCPConfig, CryptoEndpoint]]:
             yield config, endpoint
         finally:
             endpoint.release_idle_poll.set()
+
+
+async def test_auth_token_setup_and_stdio_whoami(
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path
+) -> None:
+    config, endpoint = homeserver
+    credentials = tmp_path / "config.json"
+    result = await asyncio.to_thread(
+        CliRunner().invoke,
+        app,
+        [
+            "auth",
+            "token",
+            config.homeserver,
+            USER,
+            "test-token",
+            "--device-id",
+            DEVICE,
+            "--config",
+            str(credentials),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert f"End-to-end encryption ready for device {DEVICE}" in result.output
+    assert endpoint.device_keys is not None
+
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=["-c", "from matrix_mcp.cli import app; app()", "serve", "--config", str(credentials)],
+        env={
+            **dict.fromkeys(
+                ("APPDATA", "HOME", "LOCALAPPDATA", "USERPROFILE", "XDG_CONFIG_HOME"), str(tmp_path)
+            ),
+            "FASTMCP_CHECK_FOR_UPDATES": "off",
+        },
+    )
+    async with (
+        asyncio.timeout(20),
+        stdio_client(server) as (receive, send),
+        ClientSession(receive, send) as session,
+    ):
+        await session.initialize()
+        tools = await session.list_tools()
+        assert {"matrix_whoami", "matrix_list_rooms"} <= {tool.name for tool in tools.tools}
+        identity = await session.call_tool("matrix_whoami")
+        assert not identity.isError
+        assert identity.structuredContent == {"user_id": USER, "device_id": DEVICE}
+        rooms = await session.call_tool("matrix_list_rooms")
+        assert not rooms.isError
+    assert any(request["path"].endswith("/joined_rooms") for request in endpoint.requests)
 
 
 def megolm_event(event_id: str, content: dict[str, Any]) -> dict[str, Any]:
@@ -495,28 +564,58 @@ async def test_migration_can_retry_after_a_legacy_probe_error(
         legacy.read_bytes()
 
 
+@pytest.mark.parametrize("filtered_first", [False, True])
 async def test_catch_up_drains_to_device_and_resumes_from_stored_token(
-    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint], tmp_path: Path, *, filtered_first: bool
 ) -> None:
     config, endpoint = homeserver
-    endpoint.to_device_batches = [[{"type": "m.dummy", "sender": USER, "content": {}}]]
+    endpoint.to_device_batches = [[verification_cancel()]]
+    if filtered_first:
+        endpoint.to_device_batches.insert(0, [FILTERED_TO_DEVICE])
 
     await MatrixE2EE(config, store_path=tmp_path).setup()
-    initial, in_session = endpoint.syncs()
+    initial, *in_session = endpoint.syncs()
+    assert len(in_session) == (2 if filtered_first else 1)
     await MatrixE2EE(config, store_path=tmp_path).setup()
-    [reopened] = endpoint.syncs()[2:]
+    [reopened] = endpoint.syncs()[1 + len(in_session) :]
 
     assert "since" not in initial["query"]
     assert "timeout" not in initial["query"]
     assert initial["query"]["full_state"] == "true"
-    for sync, since in ((in_session, "batch-1"), (reopened, "batch-2")):
-        assert sync["query"]["since"] == since
+    for batch, sync in enumerate([*in_session, reopened], start=1):
+        assert sync["query"]["since"] == f"batch-{batch}"
         assert sync["query"]["timeout"] == "1"
         assert sync["query"]["full_state"] == "false"
     assert json.loads(initial["query"]["filter"])["room"] == {"rooms": []}
     # A repeated identical sync could be answered from Synapse's cache, hiding new room keys.
     filters = {sync["query"]["filter"] for sync in endpoint.syncs()}
     assert len(filters) == len(endpoint.syncs())
+
+
+async def test_catch_up_continues_from_its_bound_after_filtered_batches(
+    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config, endpoint = homeserver
+    monkeypatch.setattr("matrix_mcp.e2ee._MAX_CATCH_UP_SYNCS", 2)
+    endpoint.to_device_batches = [
+        [FILTERED_TO_DEVICE],
+        [FILTERED_TO_DEVICE],
+        [verification_cancel()],
+    ]
+
+    await MatrixE2EE(config, store_path=tmp_path).setup()
+    assert [sync["query"].get("since") for sync in endpoint.syncs()] == [None, "batch-1"]
+
+    await MatrixE2EE(config, store_path=tmp_path).setup()
+    assert [sync["query"].get("since") for sync in endpoint.syncs()] == [
+        None,
+        "batch-1",
+        "batch-2",
+        "batch-3",
+    ]
+    assert not endpoint.to_device_batches
 
 
 async def test_encrypts_for_a_room_the_catch_up_sync_listed_without_state(
@@ -914,26 +1013,54 @@ async def test_plaintext_bundle_cannot_edit_an_encrypted_message(
     assert result.event["unsigned"]["m.relations"]["m.replace"] == {"event_id": "$forged"}
 
 
-async def test_sync_token_advances_only_after_room_keys_are_processed(
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, OperationalError])
+async def test_catch_up_retries_an_unprocessed_to_device_batch(
     homeserver: tuple[MatrixMCPConfig, CryptoEndpoint],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    failure: type[Exception | asyncio.CancelledError],
 ) -> None:
     config, endpoint = homeserver
     await MatrixE2EE(config, store_path=tmp_path).setup()
+    endpoint.to_device_batches = [[FILTERED_TO_DEVICE]]
+    endpoint.replay_batches["batch-2"] = [verification_cancel()]
+    processed: list[str] = []
+    handle = Olm.handle_to_device_event
 
-    async def crash(_client: object, _response: object) -> None:
-        msg = "interrupted while storing room keys"
-        raise RuntimeError(msg)
+    def record(olm: Olm, event: ToDeviceEvent | None) -> ToDeviceEvent | None:
+        decrypted: ToDeviceEvent | None = handle(olm, event)
+        if isinstance(event, KeyVerificationCancel):
+            processed.append(event.transaction_id)
+        return decrypted
 
+    def fail_on_cancel(
+        handler: Callable[[Any, ToDeviceEvent | None], ToDeviceEvent | None],
+    ) -> Callable[[Any, ToDeviceEvent | None], ToDeviceEvent | None]:
+        def dispatch(receiver: object, event: ToDeviceEvent | None) -> ToDeviceEvent | None:
+            if isinstance(event, KeyVerificationCancel):
+                raise failure
+            # Older nio can pass None here for the filtered event.
+            return handler(receiver, event)
+
+        return dispatch
+
+    monkeypatch.setattr(Olm, "handle_to_device_event", record)
     with monkeypatch.context() as patch:
-        patch.setattr(AsyncClient, "_handle_to_device", crash)
-        with pytest.raises(E2EEUnavailableError, match="setup failed"):
-            await MatrixE2EE(config, store_path=tmp_path).setup()
+        if failure is asyncio.CancelledError:
+            decrypt = "_handle_decrypt_to_device"
+            patch.setattr(AsyncClient, decrypt, fail_on_cancel(getattr(AsyncClient, decrypt)))
+            with pytest.raises(asyncio.CancelledError):
+                await MatrixE2EE(config, store_path=tmp_path).setup()
+        else:
+            patch.setattr(Olm, "handle_to_device_event", fail_on_cancel(record))
+            with pytest.raises(E2EEUnavailableError, match="OperationalError"):
+                await MatrixE2EE(config, store_path=tmp_path).setup()
+    assert not processed
     await MatrixE2EE(config, store_path=tmp_path).setup()
 
     since = [sync["query"].get("since") for sync in endpoint.syncs()]
-    assert since == [None, "batch-1", "batch-1"]
+    assert since == [None, "batch-1", "batch-2", "batch-2", "batch-4"]
+    assert processed == ["test-cancel"]
 
 
 async def test_store_lock_sits_beside_the_store(
@@ -1069,30 +1196,6 @@ async def test_queued_to_device_messages_are_sent_after_catch_up(
     await MatrixE2EE(config, store_path=tmp_path).setup()
 
     assert sent == [True]
-
-
-async def test_local_storage_errors_stop_the_catch_up_without_acknowledging_keys(
-    homeserver: tuple[MatrixMCPConfig, CryptoEndpoint],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    config, endpoint = homeserver
-    await MatrixE2EE(config, store_path=tmp_path).setup()
-    endpoint.to_device_batches = [[{"type": "m.dummy", "sender": USER, "content": {}}]]
-
-    def disk_full(_olm: object, _event: object) -> None:
-        msg = "database or disk is full"
-        raise OperationalError(msg)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Olm, "handle_to_device_event", disk_full)
-        with pytest.raises(E2EEUnavailableError, match="OperationalError"):
-            await MatrixE2EE(config, store_path=tmp_path).setup()
-    await MatrixE2EE(config, store_path=tmp_path).setup()
-
-    since = [sync["query"].get("since") for sync in endpoint.syncs()]
-    # The failed batch was not acknowledged, so the next call fetches it again.
-    assert since == [None, "batch-1", "batch-1"]
 
 
 def test_only_loggers_that_embed_event_content_are_silenced() -> None:
@@ -1669,17 +1772,19 @@ async def test_emoji_verification_catches_up_from_a_stored_sync_token(
     store = tmp_path / "store"
     await MatrixE2EE(config, store_path=store).setup()
     endpoint.other_device = ScriptedElement(endpoint)
+    endpoint.to_device_batches = [[FILTERED_TO_DEVICE], endpoint.long_poll_batches.pop(0)]
 
     result = await MatrixE2EE(config, store_path=store).verify_with_device(
         always_confirm, lambda _message: None, max_wait=5
     )
 
     assert result.signed
-    _, catch_up, *long_polls = endpoint.syncs()
-    assert catch_up["query"]["since"] == "batch-1"
-    assert catch_up["query"]["timeout"] == "1"
-    assert catch_up["query"]["full_state"] == "false"
-    assert long_polls[0]["query"]["since"] == "batch-2"
+    catch_up, long_polls = endpoint.syncs()[1:4], endpoint.syncs()[4:]
+    for batch, sync in enumerate(catch_up, start=1):
+        assert sync["query"]["since"] == f"batch-{batch}"
+        assert sync["query"]["timeout"] == "1"
+        assert sync["query"]["full_state"] == "false"
+    assert long_polls[0]["query"]["since"] == "batch-4"
     for poll in long_polls:
         assert poll["query"]["timeout"] == "10000"
         assert poll["query"]["full_state"] == "false"

@@ -42,6 +42,7 @@ from peewee import PeeweeException
 from matrix_mcp.config import legacy_default_config_path
 from matrix_mcp.crypto_sync import (
     E2EEUnavailableError,
+    has_wire_to_device_events,
     require_olm,
     send_queued_to_device,
     sync_to_device,
@@ -479,15 +480,16 @@ async def _catch_up(client: AsyncClient) -> None:
     for _ in range(_MAX_CATCH_UP_SYNCS):
         async with asyncio.timeout(_REQUEST_TIMEOUT_SECONDS):
             response = await sync_to_device(client, since)
-        if not isinstance(response, SyncResponse):
-            msg = "Matrix sync for end-to-end encryption keys failed"
-            raise E2EEUnavailableError(msg)
+            if not isinstance(response, SyncResponse):
+                msg = "Matrix sync for end-to-end encryption keys failed"
+                raise E2EEUnavailableError(msg)
+            has_events = await has_wire_to_device_events(client, response)
         since = response.next_batch
         store.save_sync_token(since)
         # nio ignores a count of zero, which would stop one-time key uploads for good
         # once other devices claim them all; an absent count also means zero.
         olm.uploaded_key_count = response.device_key_count.signed_curve25519 or 0
-        if not response.to_device_events:
+        if not has_events:
             return
     # Later tool calls continue from the saved token.
     _LOGGER.info("End-to-end encryption catch-up stopped after %s syncs", _MAX_CATCH_UP_SYNCS)

@@ -27,6 +27,7 @@ from matrix_mcp.cross_signing import (
 )
 from matrix_mcp.crypto_sync import (
     E2EEUnavailableError,
+    has_wire_to_device_events,
     require_olm,
     send_queued_to_device,
     sync_to_device,
@@ -222,7 +223,7 @@ class DeviceVerifier:
                     await self._process_verification_events(
                         client, self._verification_events(response), attempt, confirm, notify
                     )
-                    catching_up = catching_up and bool(response.to_device_events)
+                    catching_up = catching_up and await has_wire_to_device_events(client, response)
                 await _send_verification_progress(client, attempt)
                 if response is not None:
                     # Acknowledge only after processing the batch and sending any required replies.

@@ -40,6 +40,8 @@ codex mcp add matrix -- matrix-mcp serve    # Codex
 Then ask your agent *"What did I miss in the release room?"*
 
 The server talks to your MCP client over stdio and opens no local port.
+`uv tool install` puts Matrix MCP (Python 3.12+) in its own environment; your MCP client does not need to use the same Python environment or SDK version.
+Co-install into the same environment only if the client's dependencies are compatible with Matrix MCP's.
 To run several accounts side by side, pass the same `--config` path to login, `serve`, and `e2ee` commands:
 
 ```bash

@@ -118,7 +118,7 @@ def auth_token(
     homeserver: str = typer.Argument(..., help="Matrix homeserver URL, e.g. https://mindroom.chat"),
     user_id: str = typer.Argument(..., help="Matrix user ID, e.g. @alice:mindroom.chat"),
     access_token: str = typer.Argument(..., help="Matrix access token"),
-    device_id: str | None = typer.Option(None, help="Optional Matrix device ID"),
+    device_id: str = typer.Option(..., help="Matrix device ID associated with the access token"),
     header: list[str] | None = typer.Option(None, "--header", "-H", help="Extra HTTP header"),
     header_command: list[str] | None = typer.Option(
         None,
@@ -128,6 +128,10 @@ def auth_token(
     config: Path | None = typer.Option(None, "--config", help="Config file to write"),
 ) -> None:
     """Store an existing Matrix access token."""
+    if not device_id.strip():
+        msg = "Matrix device ID must not be blank"
+        raise typer.BadParameter(msg, param_hint="--device-id")
+
     from matrix_mcp.config import MatrixMCPConfig
 
     config_path = _resolve_config_path(config)

@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from aiohttp import ClientError
-from nio import AsyncClient, KeysUploadResponse
+from aiohttp import ClientError, ClientResponse
+from nio import AsyncClient, KeysUploadResponse, SyncResponse
 
 from matrix_mcp.matrix_http import uncached_sync_filter
 
@@ -46,6 +46,21 @@ async def sync_to_device(
         set_presence="offline",
     )
     return response
+
+
+async def has_wire_to_device_events(client: AsyncClient, response: SyncResponse) -> bool:
+    """A catch-up batch is drained only when the homeserver sends no to-device events."""
+    if response.to_device_events:
+        return True
+    transport = response.transport_response
+    if not isinstance(transport, ClientResponse):
+        return False
+    # nio can filter every event in a nonempty batch; more events may still be queued.
+    # Read the already-buffered body without issuing another request.
+    body = await client.parse_body(transport)
+    to_device = body.get("to_device")
+    events = to_device.get("events") if isinstance(to_device, dict) else None
+    return isinstance(events, list) and bool(events)
 
 
 async def upload_keys(client: AsyncClient) -> None:

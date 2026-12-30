@@ -10,12 +10,18 @@ Three steps: install the CLI, log in to your homeserver, and register the server
 
 You need:
 
-- Python 3.12+
-- [`uv`](https://docs.astral.sh/uv/)
-- an MCP client such as Claude Code or Codex
-- a Matrix homeserver account
+- Python 3.12 or newer for the server (`uv` can install it for you)
+- An installer such as [`uv`](https://docs.astral.sh/uv/), `pipx`, or `pip`
+- An MCP client that supports stdio, such as Claude Code or Codex
+- A Matrix homeserver account
 
 ## Installation
+
+We recommend `uv tool install matrix-mcp` for stdio: it installs the `matrix-mcp` executable and its dependencies in an isolated environment.
+Point your MCP client at that executable rather than adding `matrix-mcp` to the client's Python dependencies.
+Stdio connects separate processes, so the client does not need the same Python or MCP SDK version as the server.
+If you co-install into one environment, the dependencies must agree.
+Matrix MCP requires `mindroom-nio[e2e]>=0.25.3` and FastMCP `3.2.4`, which in turn requires the Python SDK `mcp>=1.24,<2`.
 
 === "uv tool"
 
@@ -30,6 +36,8 @@ You need:
     ```
 
 === "pip"
+
+    Use a dedicated virtual environment unless you know the client's dependencies are compatible.
 
     ```bash
     pip install matrix-mcp
@@ -122,6 +130,9 @@ If that machine is remote — an SSH session, a VM, a container — a browser on
 ```bash
 matrix-mcp auth token https://mindroom.chat @alice:mindroom.chat "$MATRIX_ACCESS_TOKEN" --device-id DEVICEID
 ```
+
+`--device-id` is required and must be the nonblank Matrix device ID associated with that access token.
+If you do not know it, use SSO or password login to create a new device instead.
 
 ### Password Auth
 
@@ -251,7 +262,7 @@ The [Tool Reference](usage.md) covers everything the agent can do.
 | `matrix-mcp auth sso-url <homeserver> <redirect-url>` | Print an SSO URL for a manual login |
 | `matrix-mcp auth login-token <homeserver> <token>` | Exchange an SSO `loginToken` for a session |
 | `matrix-mcp auth password <homeserver> <user-id>` | Log in with a password |
-| `matrix-mcp auth token <homeserver> <user-id> <token>` | Store an existing access token |
+| `matrix-mcp auth token <homeserver> <user-id> <token> --device-id <device-id>` | Store an existing access token and its device ID |
 | `matrix-mcp auth logout` | Remove stored credentials and encryption keys |
 | `matrix-mcp e2ee setup` | Publish this device's encryption keys and show its fingerprint |
 | `matrix-mcp e2ee import-keys <file>` | Import room keys exported from another client |

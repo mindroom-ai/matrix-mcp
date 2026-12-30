@@ -741,23 +741,29 @@ def test_login_keeps_credentials_when_encryption_setup_fails(tmp_path: Path) -> 
     assert "matrix-mcp e2ee setup" in result.output
 
 
-def test_login_without_device_id_skips_encryption_setup(tmp_path: Path) -> None:
-    result = CliRunner().invoke(
-        app,
-        [
-            "auth",
-            "token",
-            "https://matrix.example.com",
-            "@alice:example.com",
-            "test-token",
-            "--config",
-            str(tmp_path / "config.json"),
-        ],
-    )
+@pytest.mark.parametrize("device_id", [None, "", " \t "])
+def test_auth_token_rejects_missing_or_blank_device_id_without_writing(
+    tmp_path: Path, device_id: str | None
+) -> None:
+    config = tmp_path / "credentials" / "config.json"
+    args = ["auth", "token", "https://matrix.example.com", "@alice:example.com", "test-token"]
+    if device_id is not None:
+        args += ["--device-id", device_id]
+    args += ["--config", str(config)]
 
-    assert result.exit_code == 0
-    assert FakeE2EE.instances == []
-    assert "device ID" in result.output
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2
+    assert "--device-id" in result.output
+    assert not config.parent.exists()
+
+    config.parent.mkdir()
+    write_config(config)
+    original = config.read_bytes()
+
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2
+    assert config.read_bytes() == original
+    assert not FakeE2EE.instances
 
 
 def test_e2ee_setup_reports_device_and_failure(tmp_path: Path) -> None:

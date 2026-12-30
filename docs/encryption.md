@@ -13,7 +13,7 @@ Encrypted rooms work with the same tools as any other room: reads are decrypted 
 
 ## Setup
 
-Every `matrix-mcp auth` login publishes the device's encryption keys and prints its fingerprint; `auth token` does so only when given `--device-id`.
+Every `matrix-mcp auth` login attempts to publish the device's encryption keys and print its fingerprint.
 If that step fails, unencrypted rooms still work; retry it with:
 
 ```bash
@@ -21,7 +21,8 @@ matrix-mcp e2ee setup
 ```
 
 SSO, password, and login-token logins create a new device for Matrix MCP.
-`auth token` reuses the device the access token belongs to, which works with encryption only if no other client has published keys for that device.
+`auth token` requires `--device-id` for the device the access token belongs to.
+Encryption works only if no other client has published keys for that device.
 
 ## Reading Older Messages
 
