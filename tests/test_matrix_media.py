@@ -239,6 +239,31 @@ async def test_send_media_preserves_type_size_thread_and_transaction(
     }
 
 
+async def test_blank_caption_falls_back_to_the_file_name(
+    matrix: tuple[MatrixMedia, MediaEndpoint],
+) -> None:
+    media, endpoint = matrix
+    await media.send(ROOM, "mxc://example.com/file", "shot.png", caption="  ")
+    assert json.loads(endpoint.requests[-1]["body"])["body"] == "shot.png"
+
+
+async def test_send_media_puts_a_caption_next_to_the_file_name(
+    matrix: tuple[MatrixMedia, MediaEndpoint],
+) -> None:
+    media, endpoint = matrix
+    await media.send(
+        ROOM,
+        "mxc://example.com/file",
+        "shot.png",
+        content_type="image/png",
+        caption="See **this**",
+    )
+    content = json.loads(endpoint.requests[-1]["body"])
+    assert content["body"] == "See **this**"
+    assert content["formatted_body"] == "<p>See <strong>this</strong></p>"
+    assert content["filename"] == "shot.png"
+
+
 @pytest.mark.parametrize(
     "arguments",
     [

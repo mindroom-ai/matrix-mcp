@@ -44,11 +44,13 @@ dependencies = [
   "httpx>=0.28",
   "markdown-it-py[linkify]>=3.0",
   "mindroom-nio[e2e]>=0.25.3",
+  "pillow>=11",
   "platformdirs>=4.3",
   "pydantic>=2.11",
   "pydantic-settings>=2.9",
   "rich>=14.0",
   "typer>=0.19",
+  "tzdata>=2025.2",
 ]
 
 [project.urls]

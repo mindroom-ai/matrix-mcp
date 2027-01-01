@@ -62,12 +62,13 @@ Only the shell expands an unquoted `~`; for non-shell MCP client settings, use a
 | *"Which threads in #dev are still active? Reply to the deploy one with my fix."* | `matrix_list_threads`, `matrix_send_message` |
 | *"Did anyone 👍 my proposal, and has Bob read it yet?"* | `matrix_get_reactions`, `matrix_get_read_receipts` |
 | *"DM Bob the coverage report from this repo."* | `matrix_create_dm`, `matrix_send_message` |
-| *"Download the screenshot Alice posted and tell me what's broken."* | `matrix_read_room_recent`, `matrix_download_media` |
+| *"Look at the screenshot Alice posted and tell me what's broken."* | `matrix_read_room_recent` |
+| *"Remind the Seoul team at 9 their time tomorrow."* | `matrix_schedule_message` |
 | *"Spin up a room for this incident, invite Carol, and pin the runbook link."* | `matrix_create_room`, `matrix_send_message`, `matrix_pin_message` |
 
 ## Highlights
 
-- 🧰 **43 tools.** Search, threads, history, unread catch-up, reactions, read receipts, replies, edits, direct chats, spaces, pins, moderation, profiles, and media.
+- 🧰 **46 tools.** Search, threads, history, unread catch-up, reactions, read receipts, replies, edits, scheduled messages, direct chats, spaces, pins, moderation, profiles, and media.
 - 🔒 **End-to-end encryption.** Matrix MCP is its own Matrix device: encrypted rooms just work, files included, and older keys import from Element.
 - 🔑 **Every login your server allows.** Matrix SSO (even over SSH), password, login token, or access token, including homeservers behind Cloudflare Access and other gateways.
 - 🌐 **Local or hosted.** stdio for local agents, or [authenticated HTTP](https://matrix-mcp.mindroom.chat/hosted/) where every user signs in with their own Matrix account through OAuth and Matrix SSO. Container images on GHCR.
@@ -83,6 +84,7 @@ As far as we know, Matrix MCP is the only Matrix MCP server that runs both as a 
 | Session and rooms | `matrix_whoami`, `matrix_list_rooms`, `matrix_get_room_info`, `matrix_set_room_name`, `matrix_set_room_topic`, `matrix_set_room_avatar`, `matrix_get_space_hierarchy` |
 | Reading | `matrix_read_room_recent`, `matrix_read_thread`, `matrix_list_threads`, `matrix_read_history`, `matrix_get_event_context`, `matrix_search_messages`, `matrix_get_reactions`, `matrix_get_read_receipts` |
 | Writing | `matrix_send_message`, `matrix_reply`, `matrix_react`, `matrix_edit_message`, `matrix_redact_event`, `matrix_pin_message`, `matrix_unpin_message` |
+| Scheduled messages | `matrix_schedule_message`, `matrix_list_scheduled_messages`, `matrix_cancel_scheduled_message` |
 | Membership | `matrix_list_room_members`, `matrix_search_users`, `matrix_invite_user`, `matrix_list_invitations`, `matrix_join_room`, `matrix_leave_room`, `matrix_create_room`, `matrix_create_dm` |
 | Moderation | `matrix_get_power_levels`, `matrix_set_power_level`, `matrix_kick_user`, `matrix_ban_user`, `matrix_unban_user` |
 | Profile | `matrix_get_profile`, `matrix_set_display_name`, `matrix_set_avatar` |

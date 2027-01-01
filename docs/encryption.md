@@ -64,7 +64,8 @@ To look through an encrypted room, page through it with `matrix_read_history`.
 ## Files
 
 Attachments in encrypted rooms show `media.encrypted: true`.
-To download one, pass its `media_url` together with the `room_id` and `event_id` of its message to `matrix_download_media`.
+Images show up decrypted in read results.
+To download any attachment, pass its `media_url` together with the `room_id` and `event_id` of its message to `matrix_download_media`.
 
 To share a file in an encrypted room, use `matrix_send_message` with `file_path`; it uploads an encrypted copy.
 

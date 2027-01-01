@@ -18,7 +18,7 @@ from matrix_mcp.http_headers import resolve_http_headers
 from matrix_mcp.tls import default_ssl_context
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable
     from contextlib import AbstractAsyncContextManager
 
     from matrix_mcp.config import MatrixMCPConfig
@@ -90,13 +90,14 @@ class MatrixHTTP:
         method: str,
         path: str,
         *,
-        body: dict[str, object] | None = None,
+        body: dict[str, object] | Callable[[], dict[str, object]] | None = None,
         content: bytes | None = None,
         headers: dict[str, str] | None = None,
         params: dict[str, str | int] | None = None,
         # HTTPX manages timeouts per request phase.
         timeout: float | httpx.Timeout = DEFAULT_TIMEOUT_SECONDS,  # noqa: ASYNC109
     ) -> dict[str, Any]:
+        """Send one API request; a callable body is built anew for every rate-limit retry."""
         if not path.startswith("/"):
             msg = "Matrix API path must start with '/'"
             raise ValueError(msg)
@@ -115,7 +116,7 @@ class MatrixHTTP:
                     async with client.stream(
                         method,
                         url,
-                        json=body,
+                        json=body if body is None or isinstance(body, dict) else body(),
                         content=content,
                         headers=request_headers,
                         params=params,
